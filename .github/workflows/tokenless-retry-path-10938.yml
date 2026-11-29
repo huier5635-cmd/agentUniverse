@@ -1,0 +1,53 @@
+name: Verify Tokenless PATH retention after an interrupted npm uninstall
+
+on:
+  push:
+    branches: [ci/tokenless-retry-path-10938-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract the exact upstream Tokenless installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet upstream
+          git -C upstream remote add origin https://github.com/agentic-os-org/ANOLISA.git
+          git -C upstream sparse-checkout set src/tokenless
+          git -C upstream fetch --depth=1 --no-tags --filter=blob:none origin b346145b9b6d6c783db755079ea06bf40d8f75cb
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = b346145b9b6d6c783db755079ea06bf40d8f75cb
+      - name: Prove the new regression test fails before the fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$GITHUB_WORKSPACE/validation/tokenless-retry-path/retry-path.patch"
+          git -C upstream apply --check "$patch"
+          git -C upstream apply --include='src/tokenless/tests/test-install-script.sh' "$patch"
+          status=0
+          make -C upstream/src/tokenless test-install-script >"$RUNNER_TEMP/stock-install.log" 2>&1 || status=$?
+          tail -n 22 "$RUNNER_TEMP/stock-install.log"
+          test "$status" -ne 0
+          grep -F 'FAIL [no npm] a fresh shell finds the kept CLI' "$RUNNER_TEMP/stock-install.log"
+      - name: Run the full installer regression suite with the patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$GITHUB_WORKSPACE/validation/tokenless-retry-path/retry-path.patch"
+          git -C upstream apply --include='src/tokenless/scripts/uninstall.sh' "$patch"
+          git -C upstream diff --check
+          bash -n upstream/src/tokenless/scripts/uninstall.sh
+          make -C upstream/src/tokenless test-install-script >"$RUNNER_TEMP/fixed-install.log" 2>&1 || {
+            tail -n 80 "$RUNNER_TEMP/fixed-install.log"
+            exit 1
+          }
+          grep -E '^ok .*fresh shell.*CLI|^ok .*PATH block|^ok .*stale PATH|^ok .*unrelated rc settings' "$RUNNER_TEMP/fixed-install.log"
+          printf 'Passing installer assertions: %s\n' "$(grep -c '^ok ' "$RUNNER_TEMP/fixed-install.log")"

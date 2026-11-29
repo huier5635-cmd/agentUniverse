@@ -1,0 +1,141 @@
+diff --git a/src/tokenless/scripts/uninstall.sh b/src/tokenless/scripts/uninstall.sh
+index c1e2107..a5ccd69 100755
+--- a/src/tokenless/scripts/uninstall.sh
++++ b/src/tokenless/scripts/uninstall.sh
+@@ -383,6 +383,7 @@ fi
+ #    is touched, so a foreign `rtk`/`toon` or an anolisa-managed CLI survives.
+ #    The recorded digest is checked first: when anolisa or a manual npm install
+ #    later replaced the file at that path, it is no longer ours to delete.
++RECORDED_CLI=""
+ if [ "${#FILES[@]}" -gt 0 ]; then
+   idx=0
+   for f in "${FILES[@]}"; do
+@@ -413,6 +414,9 @@ if [ "${#FILES[@]}" -gt 0 ]; then
+       warn "  so another installation has taken over that path."
+       continue
+     fi
++    if [ -n "$INSTALL_DIR" ] && [ "$f" = "${INSTALL_DIR}/tokenless" ]; then
++      RECORDED_CLI="$f"
++    fi
+     # Digest and target both match, but they describe the package this launcher
+     # points into — and that package is being kept, either because somebody else
+     # owns it now or because it cannot be removed at all. The launcher goes with
+@@ -580,6 +584,10 @@ if [ -n "$PATH_RC" ] && [ -f "$PATH_RC" ] && [ -n "$INSTALL_DIR" ]; then
+   if grep -Fq "$MARKER" "$PATH_RC"; then
+     if [ "$DRY_RUN" = "1" ]; then
+       info "[dry-run] would strip the tokenless PATH entry from ${PATH_RC}"
++    elif { [ "$NPM_LEFT_BEHIND" = "1" ] || [ "$NPM_REMOVAL_FAILED" = "1" ] \
++           || [ "$NPM_BLOCKED_BY_TAKEOVER" = "1" ]; } \
++         && [ -f "$RECORDED_CLI" ] && [ -x "$RECORDED_CLI" ]; then
++      info "Kept the tokenless PATH entry in ${PATH_RC} for the working launcher"
+     else
+       tmp_rc="${PATH_RC}.tokenless-uninstall.$$"
+       awk -v marker="$MARKER" -v dir="$INSTALL_DIR" '
+diff --git a/src/tokenless/tests/test-install-script.sh b/src/tokenless/tests/test-install-script.sh
+index a0e5652..d4bb9ac 100755
+--- a/src/tokenless/tests/test-install-script.sh
++++ b/src/tokenless/tests/test-install-script.sh
+@@ -325,13 +325,16 @@ case "$1" in
+     fi
+     echo "added 1 package"; exit 0 ;;
+   uninstall)
++    prefix="$(pkg_prefix "$@")"
+     # NPM_STUB_UNINSTALL_FAIL=1 models npm being on PATH but refusing: a permission
+     # error, a corrupt store, a failing lifecycle script. The uninstaller must not
+     # have deleted the launchers by the time this comes back non-zero.
+     if [ "${NPM_STUB_UNINSTALL_FAIL:-0}" = "1" ]; then
++      if [ "${NPM_STUB_UNINSTALL_REMOVES_CLI:-0}" = "1" ]; then
++        rm -f "$prefix/lib/node_modules/anolisa-tokenless/bin/tokenless"
++      fi
+       echo "npm ERR! code EACCES: permission denied, unlink" >&2; exit 243
+     fi
+-    prefix="$(pkg_prefix "$@")"
+     rm -rf "$prefix/lib/node_modules/anolisa-tokenless"
+     rm -f "$prefix/bin/tokenless" "$prefix/bin/rtk"
+     echo "removed 1 package"; exit 0 ;;
+@@ -738,6 +741,12 @@ run_script() {
+ receipt_of() { printf '%s\n' "$TEST_DIR/$1/home/.local/share/tokenless/install-receipt"; }
+ receipt_value() { sed -n "s/^$2=//p" "$(receipt_of "$1")" | head -1; }
+ receipt_files() { sed -n 's/^file=//p' "$(receipt_of "$1")"; }
++cli_from_rc() {
++  env -i HOME="$1" PATH='/usr/local/bin:/usr/bin:/bin' bash --noprofile --norc -c '
++    . "$HOME/.bashrc"
++    command -v tokenless
++  '
++}
+ curl_log() { cat "$TEST_DIR/$1/curl.log"; }
+ cargo_log() { cat "$TEST_DIR/$1/cargo.log"; }
+ # kept_copy_of <text> prints the path in a "only remaining copy is kept at <path>."
+@@ -2488,6 +2497,8 @@ assert_eq "uninstall without npm exits non-zero" "$RUN_STATUS" "1"
+ assert_file "keeps the launcher that is also the prefix bin link" "$S41_HOME/.local/bin/tokenless"
+ assert_file "keeps the rtk launcher too" "$S41_HOME/.local/bin/rtk"
+ assert_contains "the kept CLI still runs" "$("$S41_HOME/.local/bin/tokenless" --version 2>&1)" "-npm"
++assert_eq "[no npm] a fresh shell finds the kept CLI" \
++  "$(cli_from_rc "$S41_HOME")" "$S41_HOME/.local/bin/tokenless"
+ assert_file "keeps the global package" "$S41_HOME/.local/lib/node_modules/anolisa-tokenless"
+ assert_file "keeps the receipt so the job can be finished" "$(receipt_of npm-absent-overlap)"
+ assert_contains "says the launcher links are still in place" "$RUN_OUTPUT" \
+@@ -2547,13 +2558,16 @@ assert_file "keeps the previous install receipt" "$(receipt_of rollback-incomple
+ # covered: a separate install directory whose launchers are symlinks resolving
+ # into the prefix, and a prefix whose bin directory *is* the install directory.
+ npm_refusal_case() {
+-  local sc="$1" prefix="$2" installdir="$3"
++  local sc="$1" prefix="$2" installdir="$3" home="$TEST_DIR/$1/home" rc
+   run_script "$INSTALL_SH" "$sc" \
+     "TOKENLESS_VERSION=$FAKE_VERSION" "NPM_STUB_SYMLINK_BINS=1" \
+     "NPM_STUB_PREFIX=$prefix" "TOKENLESS_INSTALL_DIR=$installdir"
+   assert_eq "[$sc] the npm install exits 0" "$RUN_STATUS" "0"
+   assert_contains "[$sc] the installed CLI works" \
+     "$("$installdir/tokenless" --version 2>&1)" "-npm"
++  rc="$home/.bashrc"
++  printf '# unrelated rc setting\n' >> "$rc"
++  assert_eq "[$sc] a fresh shell finds the installed CLI" "$(cli_from_rc "$home")" "$installdir/tokenless"
+   run_script "$UNINSTALL_SH" "$sc" \
+     "NPM_STUB_UNINSTALL_FAIL=1" "NPM_STUB_PREFIX=$prefix"
+   assert_eq "[$sc] uninstall exits non-zero when npm refuses" "$RUN_STATUS" "1"
+@@ -2563,6 +2577,7 @@ npm_refusal_case() {
+   assert_file "[$sc] keeps the rtk launcher" "$installdir/rtk"
+   assert_contains "[$sc] the kept launcher still runs" \
+     "$("$installdir/tokenless" --version 2>&1)" "-npm"
++  assert_eq "[$sc] a fresh shell still finds the kept CLI" "$(cli_from_rc "$home")" "$installdir/tokenless"
+   assert_file "[$sc] keeps the global package" "$prefix/lib/node_modules/anolisa-tokenless"
+   assert_file "[$sc] keeps the receipt for the retry" "$(receipt_of "$sc")"
+   assert_not_contains "[$sc] does not report a completed uninstall" "$RUN_OUTPUT" \
+@@ -2573,12 +2588,28 @@ npm_refusal_case() {
+   assert_no_file "[$sc] the retry removes the package" \
+     "$prefix/lib/node_modules/anolisa-tokenless"
+   assert_no_file "[$sc] the retry removes the receipt" "$(receipt_of "$sc")"
++  assert_not_contains "[$sc] the retry removes the PATH block" "$(cat "$rc")" "# Added by tokenless installer"
++  assert_contains "[$sc] the retry keeps unrelated rc settings" "$(cat "$rc")" "# unrelated rc setting"
+ }
+ S43_HOME="$TEST_DIR/npm-refuses-separate/home"
+ npm_refusal_case npm-refuses-separate "$S43_HOME/.npm-global" "$S43_HOME/.local/bin"
+ S43B_HOME="$TEST_DIR/npm-refuses-overlap/home"
+ npm_refusal_case npm-refuses-overlap "$S43B_HOME/.local" "$S43B_HOME/.local/bin"
+ 
++# A partially completed npm removal may leave only a dangling launcher. There
++# is no working command for the PATH entry to keep available in that case.
++S43C_HOME="$TEST_DIR/npm-partial-removal/home"
++S43C_PREFIX="$S43C_HOME/.npm-global"
++run_script "$INSTALL_SH" npm-partial-removal \
++  "TOKENLESS_VERSION=$FAKE_VERSION" "NPM_STUB_PREFIX=$S43C_PREFIX"
++assert_eq "the separate-prefix install exits 0" "$RUN_STATUS" "0"
++run_script "$UNINSTALL_SH" npm-partial-removal \
++  "NPM_STUB_UNINSTALL_FAIL=1" "NPM_STUB_UNINSTALL_REMOVES_CLI=1" "NPM_STUB_PREFIX=$S43C_PREFIX"
++assert_eq "a partial npm removal exits non-zero" "$RUN_STATUS" "1"
++assert_file "the receipt is kept for a retry" "$(receipt_of npm-partial-removal)"
++assert_not_contains "partial npm removal clears stale PATH" "$(cat "$S43C_HOME/.bashrc")" \
++  "# Added by tokenless installer"
++
+ # =============================================================================
+ # Scenario 44 — a receipt uninstall takes the nested payload, never a sibling
+ # =============================================================================
+@@ -3054,6 +3085,8 @@ assert_file "the external prefix entry survives" "$S54_PREFIX/bin/tokenless"
+ assert_eq "and still resolves into the sibling, not the package" \
+   "$(readlink "$S54_PREFIX/bin/tokenless")" "$S54_SIBLING/bin/tokenless"
+ assert_file "the sibling payload is untouched" "$S54_SIBLING/bin/tokenless"
++assert_eq "[blocked npm] a fresh shell finds the recorded CLI" \
++  "$(cli_from_rc "$S54_HOME")" "$S54_HOME/.local/bin/tokenless"
+ assert_file "the receipt is kept for a retry" "$(receipt_of sibling-boundary)"
+ assert_not_contains "does not report a completed uninstall" "$RUN_OUTPUT" "uninstall complete"
+ 
