@@ -1,0 +1,110 @@
+name: IvorySQL 5.6 pg_recvlogical documentation verification
+
+on:
+  push:
+    branches: [ci/ivory-recvlogical-593-20261129]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: verification
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: IvorySQL/ivorysql_docs
+          ref: 7c3f4a67e7d3dc92d3046ad54cac4de196aef4f1
+          path: docs
+          persist-credentials: false
+
+      - name: Render the two updated pg_recvlogical sections
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq asciidoctor
+          patch="$PWD/verification/validation/recvlogical-593.patch"
+          git -C docs apply --check --whitespace=error "$patch"
+          git -C docs apply "$patch"
+          git -C docs diff --check
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for language in ("EN", "CN"):
+              page = Path("docs", language, "modules", "ROOT", "pages", "9.adoc").read_text()
+              section = re.split(r"(?m)^=== pg_recvlogical\s*$", page, maxsplit=1)[1]
+              section = re.split(r"(?m)^=== ", section, maxsplit=1)[0]
+              assert section.count("--enable-two-phase") == 2
+              assert section.count("--two-phase") == 1
+              assert "- `-t` `--enable-two-phase`" in section
+              Path(language + ".adoc").write_text("= pg_recvlogical\n" + section)
+          PY
+          asciidoctor -o EN.html EN.adoc
+          asciidoctor -o CN.html CN.adoc
+          grep -Fq '<code>--enable-two-phase</code>' EN.html
+          grep -Fq '<code>--enable-two-phase</code>' CN.html
+          grep -Fq 'is a deprecated alias' EN.html
+          grep -Fq '已弃用的别名' CN.html
+          echo 'Both updated sections rendered with the current option and deprecated alias.'
+
+      - name: Extract the published IvorySQL 5.6 amd64 package
+        run: |
+          package="$RUNNER_TEMP/ivory-5.6.deb"
+          curl --fail --silent --show-error --location --retry 3 -o "$package" 'https://github.com/IvorySQL/IvorySQL/releases/download/IvorySQL_5.6/IvorySQL-5.6-74c405c-20261016.amd64.deb'
+          printf '%s  %s\n' b11dd376545334a35ccfbbf59c31dac762f838d72090a420791ad16a21d73541 "$package" | sha256sum -c -
+          dpkg-deb -f "$package" Depends
+          dpkg-deb -x "$package" "$RUNNER_TEMP/ivory"
+          mapfile -t binaries < <(find "$RUNNER_TEMP/ivory" -type f -name pg_recvlogical)
+          test "${#binaries[@]}" = 1
+          bin="$(dirname "${binaries[0]}")"
+          echo "IVORY_BIN=$bin" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$bin/../lib" >> "$GITHUB_ENV"
+          ldd "$bin/pg_recvlogical"
+
+      - name: Verify release help, slot flags and required action
+        env:
+          LC_ALL: C
+        run: |
+          client="$IVORY_BIN/pg_recvlogical"
+          "$client" --version
+          "$client" --help > help.txt
+          grep -F -- '-t, --enable-two-phase' help.txt
+          grep -F -- '--two-phase        (same as --enable-two-phase, deprecated)' help.txt
+
+          for opt in -t --enable-two-phase --two-phase; do
+            if "$client" "$opt" --drop-slot --slot ignored > rejected.txt 2>&1; then
+              echo "Accepted $opt without --create-slot"
+              exit 1
+            fi
+            grep -F -- '--enable-two-phase may only be specified with --create-slot' rejected.txt
+          done
+
+          export PGHOST="$RUNNER_TEMP/socket" PGPORT=55293
+          data="$RUNNER_TEMP/pgdata"
+          mkdir -p "$PGHOST"
+          "$IVORY_BIN/initdb" -D "$data" -m pg -C normal --no-locale --auth=trust
+          cat >> "$data/postgresql.conf" <<EOF
+          port = $PGPORT
+          ivorysql.port = 55294
+          listen_addresses = ''
+          unix_socket_directories = '$PGHOST'
+          wal_level = logical
+          max_replication_slots = 8
+          EOF
+          "$IVORY_BIN/pg_ctl" -D "$data" -l "$RUNNER_TEMP/ivory.log" -w start
+          trap '"$IVORY_BIN/pg_ctl" -D "$data" -m fast -w stop' EXIT
+          for spec in '-t:short' '--enable-two-phase:current' '--two-phase:alias'; do
+            opt="${spec%:*}"
+            id="${spec#*:}"
+            "$client" "$opt" --create-slot --plugin=pgoutput --dbname=postgres --slot="$id"
+          done
+          "$client" --create-slot --plugin=pgoutput --dbname=postgres --slot=control
+          "$IVORY_BIN/psql" -X -qAt -v ON_ERROR_STOP=1 -d postgres -c \
+            'SELECT slot_name, two_phase FROM pg_replication_slots ORDER BY slot_name' > slots.txt
+          cat slots.txt
+          diff -u <(printf 'alias|t\ncontrol|f\ncurrent|t\nshort|t\n') slots.txt
