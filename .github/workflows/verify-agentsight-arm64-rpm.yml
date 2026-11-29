@@ -1,0 +1,146 @@
+name: AgentSight native ARM64 RPM build and install
+
+on:
+  push:
+    branches: [ci/dsh-rpm-arm64-20261130]
+
+permissions:
+  contents: read
+
+env:
+  PR_HEAD: 4d88144aa779036b936ff55dcf4cee0a2b948a4a
+  VERSION: 0.16.2
+  LOCK_HASH: 176df20351542935ea3374e1beaec2b8a86bc59fe6d8575f0b3d08fc4d20a3e3
+  CARGO_BUILD_JOBS: 4
+
+jobs:
+  rpm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: huier5635-cmd/ANOLISA
+          ref: 4d88144aa779036b936ff55dcf4cee0a2b948a4a
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/package-source
+            src/agentsight
+
+      - name: Check the exact PR checkout
+        run: |
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          test "$(uname -m)" = aarch64
+          printf '%s  %s\n' "$LOCK_HASH" src/agentsight/dsh-plugin/pnpm-lock.yaml | sha256sum -c -
+
+      - name: Create the source archive with the upstream action
+        uses: ./.github/actions/package-source
+        with:
+          component: agentsight
+          version: '0.16.2'
+          upload-artifact: 'false'
+
+      - name: Check and extract the source archive
+        run: |
+          archive="/tmp/archives/agentsight-$VERSION.tar.gz"
+          source_dir="$RUNNER_TEMP/release-source"
+          mkdir -p "$source_dir"
+          tar -xzf "$archive" -C "$source_dir"
+          source_dir="$source_dir/agentsight-$VERSION"
+          lock="$source_dir/dsh-plugin/pnpm-lock.yaml"
+          printf '%s  %s\n' "$LOCK_HASH" "$lock" | sha256sum -c -
+          test ! -e "$source_dir/dsh-plugin/node_modules"
+          test ! -e "$source_dir/dsh-plugin/lib/index.js"
+          echo "SOURCE_DIR=$source_dir" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.89.0'
+          components: rustfmt
+
+      - name: Install Linux build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -qq clang llvm libbpf-dev libelf-dev elfutils libssl-dev zlib1g-dev pkg-config perl
+
+      - name: Build from the extracted archive and run plugin tests
+        run: |
+          node --version
+          rustc --version
+          rustfmt --version
+          make -C "$SOURCE_DIR" build NPM_REGISTRY=https://registry.npmjs.org NPM_REPLACE_REGISTRY_HOST=never
+          lock="$SOURCE_DIR/dsh-plugin/pnpm-lock.yaml"
+          printf '%s  %s\n' "$LOCK_HASH" "$lock" | sha256sum -c -
+          test -s "$SOURCE_DIR/dsh-plugin/lib/index.js"
+          test -s "$SOURCE_DIR/dsh-plugin/lib/types/index.d.ts"
+          test ! -e "$SOURCE_DIR/dsh-plugin/package-lock.json"
+          npm --prefix "$SOURCE_DIR/dsh-plugin" test
+
+      - name: Stage the real payload and write the unmodified RPM spec
+        run: |
+          rpm_dir="$RUNNER_TEMP/dsh-rpm"
+          mkdir -p "$rpm_dir"/{SOURCES,SPECS,RPMS}
+          export ENFORCER_BIN="$SOURCE_DIR/target/delivery/agentsight-enforcer"
+          test -s "$ENFORCER_BIN"
+          "$SOURCE_DIR/packaging/rpm/stage-rpm-payload.sh" "$rpm_dir/agentsight-$VERSION"
+          diff -qr "$SOURCE_DIR/dsh-plugin/lib" "$rpm_dir/agentsight-$VERSION/dsh-plugin/lib"
+          cmp "$SOURCE_DIR/dsh-plugin/package.json" "$rpm_dir/agentsight-$VERSION/dsh-plugin/package.json"
+          cmp "$SOURCE_DIR/dsh-plugin/cordis.patch.yml" "$rpm_dir/agentsight-$VERSION/dsh-plugin/cordis.patch.yml"
+          tar -czf "$rpm_dir/SOURCES/agentsight-$VERSION.tar.gz" -C "$rpm_dir" "agentsight-$VERSION"
+          sed "s/@VERSION@/$VERSION/g" "$SOURCE_DIR/packaging/rpm/agentsight.spec.in" > "$rpm_dir/SPECS/agentsight.spec"
+          cp "$SOURCE_DIR/packaging/rpm/verify-rpm-package.sh" "$rpm_dir/"
+
+      - name: Build the three RPMs and verify their contents
+        run: |
+          rpm_dir="$RUNNER_TEMP/dsh-rpm"
+          image=alibaba-cloud-linux-4-registry.cn-hangzhou.cr.aliyuncs.com/alinux4/alinux4@sha256:07b18adc6b8e2fc4bcfe3a93fea28a050159c14b146b70666f503c234e8bd4a4
+          docker pull "$image"
+          test "$(docker image inspect --format "{{.Architecture}}" "$image")" = arm64
+          echo "RPM tools image: $image"
+          docker run --rm -v "$rpm_dir:/rpmbuild" "$image" bash -euo pipefail -c '
+            if grep -q "Alibaba Cloud" /etc/os-release; then
+              sed -i -e "s/cloud.aliyuncs/aliyun/g" /etc/yum.repos.d/*.repo
+            fi
+            dnf -y --setopt=timeout=50 --setopt=retries=2 install rpm-build systemd-rpm-macros python3 cpio findutils tar gzip
+            cd /rpmbuild
+            rpmbuild -bb --nodeps --define "_topdir /rpmbuild" SPECS/agentsight.spec
+            package_format="%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n"
+            rpmspec -q --rpms --qf "$package_format" SPECS/agentsight.spec | sort -u > expected-rpms
+            mapfile -t products < <(find RPMS -type f -name "*.rpm" | sort)
+            test "${#products[@]}" = 3
+            for product in "${products[@]}"; do
+              bash verify-rpm-package.sh "$product"
+              rpm -qp --qf "$package_format" "$product"
+            done | tee products.out
+            for product in "${products[@]}"; do
+              rpm -qp --qf "$package_format" "$product"
+            done | sort -u > actual-rpms
+            diff -u expected-rpms actual-rpms
+            plugin=$(find RPMS -type f -name "agentsight-plugins-*.noarch.rpm")
+            mkdir extracted
+            (cd extracted && rpm2cpio "/rpmbuild/$plugin" | cpio -idmu --quiet)
+            installed=extracted/usr/share/agentsight/adapters/dsh
+            printf "%s\n" "Checking the installed DSH plugin files against the built JS and declarations"
+            staged=$(find . -maxdepth 1 -type d -name "agentsight-*")/dsh-plugin
+            diff -qr "$staged" "$installed"
+            test ! -e "$installed/pnpm-lock.yaml"
+            test ! -e "$installed/node_modules"
+            rpm -qp --requires "$plugin" | grep -Fx "nodejs >= 22"
+            echo "Extracted plugin files, package set, and runtime dependency verified."
+            test "$(uname -m)" = aarch64
+            core=$(find RPMS -name "agentsight-core-*.aarch64.rpm")
+            test "$(rpm -qp --qf "%{ARCH}" "$core")" = aarch64
+            echo "Installing the three locally built RPMs in Alibaba Cloud Linux"
+            dnf -y --setopt=timeout=50 --setopt=retries=2 install "${products[@]}"
+            rpm -q agentsight agentsight-core agentsight-plugins
+            cmp "$staged/lib/index.js" /usr/share/agentsight/adapters/dsh/lib/index.js
+            diff -qr "$staged" /usr/share/agentsight/adapters/dsh
+            node --version
+            node --check /usr/share/agentsight/adapters/dsh/lib/index.js
+            agentsight --version
+            echo "Installed ARM64 binaries and DSH plugin verified."
+          '
