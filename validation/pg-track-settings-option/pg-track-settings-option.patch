@@ -1,0 +1,135 @@
+diff --git a/contrib/meson.build b/contrib/meson.build
+index 94663b2..d1f7462 100644
+--- a/contrib/meson.build
++++ b/contrib/meson.build
+@@ -57,6 +57,9 @@ subdir('pg_prewarm')
+ subdir('pgrowlocks')
+ subdir('pg_stash_advice')
+ subdir('pg_stat_statements')
++if get_option('pg_track_settings')
++  subdir('pg_track_settings')
++endif
+ subdir('pgstattuple')
+ subdir('pg_surgery')
+ subdir('pg_trgm')
+diff --git a/contrib/pg_track_settings/.gitignore b/contrib/pg_track_settings/.gitignore
+new file mode 100644
+index 0000000..68c974f
+--- /dev/null
++++ b/contrib/pg_track_settings/.gitignore
+@@ -0,0 +1,2 @@
++/pg_track_settings.control
++/pg_track_settings--*.sql
+diff --git a/contrib/pg_track_settings/README.md b/contrib/pg_track_settings/README.md
+new file mode 100644
+index 0000000..3231812
+--- /dev/null
++++ b/contrib/pg_track_settings/README.md
+@@ -0,0 +1,30 @@
++# Install pg_track_settings with IvorySQL
++
++[pg_track_settings](https://github.com/rjuju/pg_track_settings) stores a
++history of configuration changes. The optional Meson rule installs the
++extension's SQL and control files. The default IvorySQL build leaves it disabled.
++
++From the IvorySQL source directory in PowerShell, stage the 2.1.2 release
++files, then configure and install the server. Add any options required by
++your usual IvorySQL build.
++
++```powershell
++git clone --branch 2.1.2 --depth 1 https://github.com/rjuju/pg_track_settings.git ../pg-track-settings
++$files = Get-ChildItem -LiteralPath ../pg-track-settings -File |
++    Where-Object Name -Match '^pg_track_settings(\.control|--.*\.sql)$'
++Copy-Item -LiteralPath $files.FullName -Destination contrib/pg_track_settings
++meson setup build --vsenv -Dpg_track_settings=true
++meson install -C build
++```
++
++Use a fresh disposable database for the smoke test. Connect as a role that
++can create the extension and change a database setting. Replace `test_db`
++with your test database name.
++
++```powershell
++psql -X -v ON_ERROR_STOP=1 -At -d test_db -v dbname=test_db -v upgrade=false -f contrib/pg_track_settings/verify.sql
++```
++
++The output should include `version=2.1.2`, `recorded=1`, and `reset=1`.
++Use `upgrade=true` with a separate fresh database to install 2.1.0 first,
++capture a setting change, and verify it after updating to 2.1.2.
+diff --git a/contrib/pg_track_settings/meson.build b/contrib/pg_track_settings/meson.build
+new file mode 100644
+index 0000000..0c56c63
+--- /dev/null
++++ b/contrib/pg_track_settings/meson.build
+@@ -0,0 +1,24 @@
++pg_track_settings_files = [
++  'pg_track_settings.control',
++  'pg_track_settings--1.0.0.sql',
++  'pg_track_settings--1.0.0--1.0.1.sql',
++  'pg_track_settings--1.0.1.sql',
++  'pg_track_settings--1.0.1--1.1.0.sql',
++  'pg_track_settings--1.1.0.sql',
++  'pg_track_settings--2.0.0.sql',
++  'pg_track_settings--2.0.0--2.0.1.sql',
++  'pg_track_settings--2.0.1.sql',
++  'pg_track_settings--2.0.1--2.1.0.sql',
++  'pg_track_settings--2.1.0.sql',
++  'pg_track_settings--2.1.0--2.1.2.sql',
++  'pg_track_settings--2.1.2.sql',
++]
++
++pg_track_settings_fs = import('fs')
++foreach pg_track_settings_file : pg_track_settings_files
++  if not pg_track_settings_fs.is_file(pg_track_settings_file)
++    error(pg_track_settings_file + ' is missing. See contrib/pg_track_settings/README.md for source setup.')
++  endif
++endforeach
++
++install_data(pg_track_settings_files, kwargs: contrib_data_args)
+diff --git a/contrib/pg_track_settings/verify.sql b/contrib/pg_track_settings/verify.sql
+new file mode 100644
+index 0000000..b65ae7d
+--- /dev/null
++++ b/contrib/pg_track_settings/verify.sql
+@@ -0,0 +1,27 @@
++\if :upgrade
++CREATE EXTENSION pg_track_settings VERSION '2.1.0';
++SELECT 'upgrade-from=' || extversion FROM pg_catalog.pg_extension
++  WHERE extname = 'pg_track_settings';
++\else
++CREATE EXTENSION pg_track_settings;
++\endif
++
++SELECT pg_track_settings_snapshot();
++ALTER DATABASE :"dbname" SET work_mem = '11MB';
++SELECT pg_track_settings_snapshot();
++
++\if :upgrade
++ALTER EXTENSION pg_track_settings UPDATE TO '2.1.2';
++\endif
++
++SELECT 'version=' || extversion FROM pg_catalog.pg_extension
++  WHERE extname = 'pg_track_settings';
++SELECT 'recorded=' || count(*) FROM pg_track_db_role_settings_log('work_mem')
++  WHERE setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = :'dbname')
++    AND setting_exists AND setting = '11MB';
++
++ALTER DATABASE :"dbname" RESET work_mem;
++SELECT pg_track_settings_snapshot();
++SELECT 'reset=' || count(*) FROM pg_track_db_role_settings_log('work_mem')
++  WHERE setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = :'dbname')
++    AND NOT setting_exists;
+diff --git a/meson_options.txt b/meson_options.txt
+index b5c371e..0652c7a 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -152,6 +152,9 @@ option('readline', type: 'feature', value: 'auto',
+ option('selinux', type: 'feature', value: 'auto',
+   description: 'SELinux support')
+ 
++option('pg_track_settings', type: 'boolean', value: false,
++  description: 'Install pg_track_settings from locally supplied SQL files')
++
+ option('ssl', type: 'combo', choices: ['auto', 'none', 'openssl'],
+   value: 'auto',
+   description: 'Use LIB for SSL/TLS support (openssl)')
