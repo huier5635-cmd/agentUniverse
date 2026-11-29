@@ -72,16 +72,8 @@ docker run -d --name pitr-xtra --network none --user 0 --entrypoint /bin/sh -e T
   -v pitr-source-data:/var/lib/mysql:ro -v pitr-source-socket:/var/run/mysqld:ro \
   -v pitr-backup:/backup -v pitr-target-data:/restore-data "$XTRA_IMAGE" -c 'sleep 1000'
 docker exec pitr-xtra xtrabackup --no-defaults --version
-docker exec -e "PITR_TEST_PASSWORD=$PITR_TEST_PASSWORD" pitr-xtra /bin/sh -ec '
-  umask 077
-  config=$(mktemp)
-  trap "rm -f -- \"$config\"" EXIT
-  printf "[client]\nuser=root\npassword=%s\n" "$PITR_TEST_PASSWORD" > "$config"
-  xtrabackup --defaults-file="$config" --backup --socket=/var/run/mysqld/mysqld.sock \
-    --user=root --datadir=/var/lib/mysql --target-dir=/backup/snapshot
-' \
-  > "$fixture/backup-command.log" 2>&1 || { cat "$fixture/backup-command.log"; exit 1; }
-grep -F 'completed OK!' "$fixture/backup-command.log"
+timeout 180 "$RUNNER_TEMP/pitr-venv/bin/python" "$(dirname "$0")/create-backup.py" \
+  "$RUNNER_TEMP/restore-versions/common_func.py"
 docker cp pitr-xtra:/backup/snapshot/xtrabackup_info "$fixture/backup/xtrabackup_info"
 grep -E '^(binlog_pos|end_time)[[:space:]]*=' "$fixture/backup/xtrabackup_info"
 docker cp pitr-xtra:/backup/snapshot/xtrabackup_binlog_info "$fixture/backup/xtrabackup_binlog_info"

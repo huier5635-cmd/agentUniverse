@@ -1,8 +1,8 @@
-name: Test open-eBackup starting binlog with a physical MySQL backup
+name: Test both open-eBackup MySQL fixes on develop
 
 on:
   push:
-    branches: [ci/ebackup-start-binlog-native-20261130]
+    branches: [ci/ebackup-mysql-combined-develop-20261130]
 
 permissions:
   contents: read
@@ -20,6 +20,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Pin development branch and both reviewed source versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/restore-versions"
+          develop=d44b3c9cb148b62eeeaff03a273f0825c5b0ab35
+          launcher=37f02b42de04d2f856b6b0c2c8e4a63f3218d74c
+          mysql=src/AppPlugins/database/applications/mysql/src
+          path="$mysql/utils/common_func.py"
+          git init --quiet "$src"
+          git -C "$src" fetch --no-tags --depth=1 --filter=blob:none \
+            https://gitcode.com/eBackup/open-eBackup.git "$develop"
+          test "$(git -C "$src" rev-parse "$develop:$path")" = bc111e0ec2f0895ba170444795879b32560d74df
+          git -C "$src" fetch --no-tags --depth=1 --filter=blob:none \
+            https://gitcode.com/huier325/open-eBackup.git "$launcher"
+          git -C "$src" show "$launcher:$path" > "$src/common_func.py"
+          test "$(git hash-object --no-filters "$src/common_func.py")" = 2fc4face90d0143b6e752c0c1b579ecdf2a1d610
+          for file in service/restore/log_restore.py utils/restore_func.py; do
+            git -C "$src" show "$develop:$mysql/$file" > "$src/$(basename "$file")"
+          done
+          python3 -m venv "$RUNNER_TEMP/pitr-venv"
+          "$RUNNER_TEMP/pitr-venv/bin/python" -m pip install pexpect==4.9.0 ptyprocess==0.7.0
       - name: Generate an actual physical backup and rotated logs
         run: bash validation/start-binlog-native/physical-fixture.sh
       - name: Compare original and patched restore on both controls
@@ -30,18 +52,18 @@ jobs:
           src="$RUNNER_TEMP/restore-versions"
           path=src/AppPlugins/database/applications/mysql/src/service/restore/log_restore.py
           mkdir -p "$src/$(dirname "$path")"
-          cp "$validation/fixtures/log_restore.py" "$src/$path"
+          cp "$src/log_restore.py" "$src/$path"
           chmod +x "$src/$path"
           cp "$src/$path" "$src/baseline.py"
           test "$(git hash-object --no-filters "$src/baseline.py")" = 0a1fc40a04be3241f224232eca3dee43d099cee2
-          test "$(git hash-object --no-filters "$validation/fixtures/restore_func.py")" = ad05fd26ac0631bb2d5a20389a6fe89bbfc45e7b
+          test "$(git hash-object --no-filters "$src/restore_func.py")" = ad05fd26ac0631bb2d5a20389a6fe89bbfc45e7b
           test "$(git hash-object --no-filters "$validation/fixtures/common.py")" = 86aaa2e6f760a4596c00c1542820ecb9cf0de98f
           cd "$src"
           git apply --check "$validation/require-start-binlog.patch"
           git apply "$validation/require-start-binlog.patch"
           test "$(git hash-object --no-filters "$path")" = 034a2868df9c2be67acbe06396cf7758a0b7cd75
           timeout 180 python3 "$validation/verify-native.py" baseline.py "$path" \
-            "$validation/fixtures/restore_func.py" "$validation/fixtures/common.py"
+            "$src/restore_func.py" "$validation/fixtures/common.py"
       - name: Clean up the isolated MySQL fixtures
         if: always()
         run: |
