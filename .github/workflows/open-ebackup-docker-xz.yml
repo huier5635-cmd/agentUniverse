@@ -1,0 +1,42 @@
+name: Verify open-eBackup image archives
+on:
+  push:
+    branches: [ci/open-ebackup-docker-xz-20261130]
+permissions:
+  contents: read
+jobs:
+  xz-docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize the exact open-eBackup source and candidate
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/open-ebackup"
+          file=src/DPAProduct/build/docker_helm_build.sh
+          base=96ecbf1228f9e8c8a9baedcc4722ea06f61ea74b
+          mkdir -p "$root/$(dirname "$file")"
+          curl --fail --silent --show-error --retry 3 \
+            "https://api.gitcode.com/api/v5/repos/eBackup/open-eBackup/contents/$file?ref=$base" \
+            -o "$root/official.json"
+          python3 - "$root/official.json" "$root/$file" <<'PY'
+          import base64
+          import json
+          from pathlib import Path
+          import sys
+          row = json.loads(Path(sys.argv[1]).read_text())
+          assert row["sha"] == "9eea940c99d8c39f45fbb23c2e56cc79eab4d0e9"
+          Path(sys.argv[2]).write_bytes(base64.b64decode(row["content"]))
+          PY
+          cp "$root/$file" "$root/stock.sh"
+          git -C "$root" -c core.autocrlf=false apply --check "$PWD/validation/docker-xz.patch"
+          git -C "$root" -c core.autocrlf=false apply "$PWD/validation/docker-xz.patch"
+          test "$(git hash-object --no-filters "$root/$file")" = "ddc680455daac9d37e1d1f42c9ed3ebc3fe8a1e9"
+      - name: Verify image exports using Docker and XZ
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/open-ebackup"
+          bash validation/verify-archives.sh "$root/stock.sh" "$root/src/DPAProduct/build/docker_helm_build.sh"

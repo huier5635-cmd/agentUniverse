@@ -1,0 +1,60 @@
+--- a/src/DPAProduct/build/docker_helm_build.sh
++++ b/src/DPAProduct/build/docker_helm_build.sh
+@@ -255,6 +255,19 @@
+     try_check_chart_syntax
+ }
+ 
++function save_docker_xz() (
++    set -o pipefail
++    local archive=$1
++    shift
++    local staging
++    staging=$(mktemp -d "${archive}.tmp.XXXXXX") || exit 1
++    trap 'rm -f -- "${staging}/archive.tar.xz"; rmdir -- "$staging"' EXIT
++
++    docker save "$@" | xz -9e -T0 > "${staging}/archive.tar.xz" || exit 1
++    mv -fT -- "${staging}/archive.tar.xz" "$archive"
++    exit $?
++)
++
+ function saveall_docker() {
+     PKG_VERSION=$1
+     if [ "${PKG_VERSION}" == "" ]; then
+@@ -282,8 +295,8 @@
+         echo "Using xz to zip. It will be slow maybe, but high compress ratio."
+         echo "xz -9e -T0 ${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_image_${ARCH}.tar"
+         echo "Please wait, this gonna take some time(10min+) for compressing..."
+-        docker save $(docker images | sed 1d | grep -v rancher | grep -v '<none>' |  grep -v 'oceanprotect-dataprotect' | grep -v 'harbor' | grep -v 'dme_3rd' | grep -v "dee_common" | grep -v "pm-app-common" | tr -s ' ' | awk '{printf "%s:%s ",$1,$2}') | xz -9e -T0 > ${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_image_${ARCH}.tar.xz
+-        if [ $? -ne 0 ]; then
++        if ! save_docker_xz "${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_image_${ARCH}.tar.xz" \
++            $(docker images | sed 1d | grep -v rancher | grep -v '<none>' |  grep -v 'oceanprotect-dataprotect' | grep -v 'harbor' | grep -v 'dme_3rd' | grep -v "dee_common" | grep -v "pm-app-common" | tr -s ' ' | awk '{printf "%s:%s ",$1,$2}'); then
+             echo "docker save xz failed"
+             exit 1
+         fi
+@@ -359,23 +372,20 @@
+         echo "BUILD_MODULE:${BUILD_MODULE}"
+         if [ "${BUILD_MODULE}" == "system_dee" ];then
+           dee_list="dee_base_parser:${MS_IMAGE_TAG} dee_indexer:${MS_IMAGE_TAG} dee_anti_ransomware:${MS_IMAGE_TAG} dee_db_anonymization:${MS_IMAGE_TAG} dee_global_search:${MS_IMAGE_TAG} dee_initcontainer:${MS_IMAGE_TAG}"
+-          docker save ${dee_list} | xz -9e -T0 > ${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_${PKG_NAME}.tar.xz
+-          if [ $? -ne 0 ]; then
++          if ! save_docker_xz "${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_${PKG_NAME}.tar.xz" ${dee_list}; then
+               echo "docker save xz failed"
+               exit 1
+           fi
+         elif [ "${BUILD_MODULE}" == "system_dme" ];then
+           dme_list="dme_vmware:${MS_IMAGE_TAG} dme_unifiedbackupcontroller:${MS_IMAGE_TAG} dme_replication:${MS_IMAGE_TAG} dme_openstorageapi:${MS_IMAGE_TAG} dme_jobmanager:${MS_IMAGE_TAG} dme_openstorageapi_data:${MS_IMAGE_TAG} dme_openstorageapi_controller:${MS_IMAGE_TAG} dme_nginx:${MS_IMAGE_TAG} dme_dns:${MS_IMAGE_TAG} dme_initcontainer:${MS_IMAGE_TAG} dme_dmc:${MS_IMAGE_TAG} dme_archive:${MS_IMAGE_TAG} dmc_nginx:${MS_IMAGE_TAG} dma_nginx:${MS_IMAGE_TAG}"
+           dme_list="${dme_list} dme-openstorageapi-csi-snapshotter:${MS_IMAGE_TAG} dme-openstorageapi-csi-provisioner:${MS_IMAGE_TAG} dme-openstorageapi-csi-node-driver-registrar:${MS_IMAGE_TAG} dme-openstorageapi-snapshot-controller:${MS_IMAGE_TAG} dme-openstorageapi-csi-attacher:${MS_IMAGE_TAG} dme-openstorageapi-oceanprotect-csi:${MS_IMAGE_TAG}"
+-          docker save ${dme_list} | xz -9e -T0 > ${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_${PKG_NAME}.tar.xz
+-          if [ $? -ne 0 ]; then
++          if ! save_docker_xz "${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_${PKG_NAME}.tar.xz" ${dme_list}; then
+               echo "docker save xz failed"
+               exit 1
+           fi
+         elif [ "${BUILD_MODULE}" == "system_pm" ];then
+           pm_list="pm-database-version-migration:${MS_IMAGE_TAG} pm-protection-service:${MS_IMAGE_TAG} pm-gui:${MS_IMAGE_TAG} pm-nginx:${MS_IMAGE_TAG} pm-system-base:${MS_IMAGE_TAG} om:${MS_IMAGE_TAG} sftp:${MS_IMAGE_TAG} gaussdb:${MS_IMAGE_TAG} kafka:${MS_IMAGE_TAG} elasticsearch:${MS_IMAGE_TAG} redis:${MS_IMAGE_TAG} zookeeper:${MS_IMAGE_TAG} pm-config:${MS_IMAGE_TAG}"
+-          docker save ${pm_list} | xz -9e -T0 > ${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_${PKG_NAME}.tar.xz
+-          if [ $? -ne 0 ]; then
++          if ! save_docker_xz "${G_BASE_DIR}/pkg/images/${PRODUCT}_${PKG_VERSION}_${PKG_NAME}.tar.xz" ${pm_list}; then
+               echo "docker save xz failed"
+               exit 1
+           fi
