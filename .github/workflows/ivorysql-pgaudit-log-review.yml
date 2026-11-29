@@ -100,6 +100,15 @@ jobs:
           '@
             & "$bin/psql.exe" @flags -c $statement
             python db/contrib/pgaudit/verify.py $bin $auditLog
+            Add-Content -LiteralPath $config -Value "log_error_verbosity = 'verbose'"
+            & "$bin/pg_ctl.exe" -D $cluster reload
+            $verbosity = ''
+            for ($attempt = 0; $attempt -lt 20; ++$attempt) {
+              $verbosity = & "$bin/psql.exe" @flags -At -c 'SHOW log_error_verbosity'
+              if ($verbosity -ceq 'verbose') { break }
+              Start-Sleep -Milliseconds 150
+            }
+            if ($verbosity -cne 'verbose') { throw 'The logging configuration did not reload' }
             python db/contrib/pgaudit/verify.py $bin $auditLog
             python validation/pgaudit-log-review/verify-collector-fixture.py db/contrib/pgaudit/verify.py $auditLog
           } finally {
