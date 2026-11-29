@@ -1,0 +1,49 @@
+name: Test open-eBackup starting binlog with a physical MySQL backup
+
+on:
+  push:
+    branches: [ci/ebackup-start-binlog-native-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      TZ: UTC
+      MYSQL_IMAGE: mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+      XTRA_IMAGE: percona/percona-xtrabackup:8.4.0-8@sha256:035bb604345d7a492222f28dd8bfc90b88c9ef8480b2c52cbda85f07b385dd48
+      PITR_TEST_PASSWORD: disposable-physical-restore-fixture
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate an actual physical backup and rotated logs
+        run: bash validation/start-binlog-native/physical-fixture.sh
+      - name: Compare original and patched restore on both controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          validation="$GITHUB_WORKSPACE/validation/start-binlog-native"
+          src="$RUNNER_TEMP/restore-versions"
+          path=src/AppPlugins/database/applications/mysql/src/service/restore/log_restore.py
+          mkdir -p "$src/$(dirname "$path")"
+          cp "$validation/fixtures/log_restore.py" "$src/$path"
+          chmod +x "$src/$path"
+          cp "$src/$path" "$src/baseline.py"
+          test "$(git hash-object --no-filters "$src/baseline.py")" = 0a1fc40a04be3241f224232eca3dee43d099cee2
+          test "$(git hash-object --no-filters "$validation/fixtures/restore_func.py")" = ad05fd26ac0631bb2d5a20389a6fe89bbfc45e7b
+          test "$(git hash-object --no-filters "$validation/fixtures/common.py")" = 86aaa2e6f760a4596c00c1542820ecb9cf0de98f
+          cd "$src"
+          git apply --check "$validation/require-start-binlog.patch"
+          git apply "$validation/require-start-binlog.patch"
+          test "$(git hash-object --no-filters "$path")" = 034a2868df9c2be67acbe06396cf7758a0b7cd75
+          timeout 180 python3 "$validation/verify-native.py" baseline.py "$path" \
+            "$validation/fixtures/restore_func.py" "$validation/fixtures/common.py"
+      - name: Clean up the isolated MySQL fixtures
+        if: always()
+        run: |
+          docker rm -f pitr-source pitr-target pitr-xtra 2>/dev/null || true
+          docker volume rm pitr-source-data pitr-source-socket pitr-target-data pitr-backup 2>/dev/null || true

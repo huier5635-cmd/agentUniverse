@@ -1,0 +1,17 @@
+diff --git a/src/AppPlugins/database/applications/mysql/src/service/restore/log_restore.py b/src/AppPlugins/database/applications/mysql/src/service/restore/log_restore.py
+index 0a1fc40..034a286 100755
+--- a/src/AppPlugins/database/applications/mysql/src/service/restore/log_restore.py
++++ b/src/AppPlugins/database/applications/mysql/src/service/restore/log_restore.py
+@@ -114,7 +114,11 @@ class LogRestore(BaseService):
+                     continue
+                 log.info(f"restore_files:{restore_file_list}")
+                 return True, convert_restore_binlog_files_str(restore_file_list)
+-        return True, convert_restore_binlog_files_str(restore_file_list)
++        if sub_dir_list:
++            log.error(f"Starting binlog {start_binlog_name} is missing from the selected copies. "
++                      f"{self.get_log_comm()}")
++            return False, []
++        return True, []
+ 
+     # 兼容老版本，多出 mysql_{copy_id}_{host_sn} 格式子文件
+     def get_bin_log_copy_dir(self, log_copy_id):
