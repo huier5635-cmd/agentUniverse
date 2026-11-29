@@ -62,23 +62,39 @@ jobs:
           toolchain: '1.89.0'
           components: rustfmt
 
-      - name: Install Linux build tools
+      - name: Build inside Alibaba Cloud Linux 4 and run plugin tests
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -qq clang llvm libbpf-dev libelf-dev elfutils libssl-dev zlib1g-dev pkg-config perl
-
-      - name: Build from the extracted archive and run plugin tests
-        run: |
-          node --version
-          rustc --version
-          rustfmt --version
-          make -C "$SOURCE_DIR" build NPM_REGISTRY=https://registry.npmjs.org NPM_REPLACE_REGISTRY_HOST=never
-          lock="$SOURCE_DIR/dsh-plugin/pnpm-lock.yaml"
-          printf '%s  %s\n' "$LOCK_HASH" "$lock" | sha256sum -c -
-          test -s "$SOURCE_DIR/dsh-plugin/lib/index.js"
-          test -s "$SOURCE_DIR/dsh-plugin/lib/types/index.d.ts"
-          test ! -e "$SOURCE_DIR/dsh-plugin/package-lock.json"
-          npm --prefix "$SOURCE_DIR/dsh-plugin" test
+          set -euo pipefail
+          image=alibaba-cloud-linux-4-registry.cn-hangzhou.cr.aliyuncs.com/alinux4/alinux4@sha256:07b18adc6b8e2fc4bcfe3a93fea28a050159c14b146b70666f503c234e8bd4a4
+          docker pull "$image"
+          test "$(docker image inspect --format "{{.Architecture}}" "$image")" = arm64
+          node_root=$(dirname "$(dirname "$(command -v node)")")
+          rust_root=$(rustc --print sysroot)
+          test -x "$node_root/bin/node"
+          test -x "$rust_root/bin/rustc"
+          test -x "$rust_root/bin/cargo"
+          docker run --rm \
+            -v "$SOURCE_DIR:/source" -v "$node_root:/verified-node:ro" -v "$rust_root:/verified-rust:ro" \
+            -e CARGO_BUILD_JOBS -e LOCK_HASH "$image" bash -euo pipefail -c '
+            test "$(uname -m)" = aarch64
+            export PATH="/verified-node/bin:/verified-rust/bin:$PATH"
+            export CARGO_HOME=/tmp/agentsight-cargo-home
+            ldd --version | sed -n "1p"
+            node --version
+            rustc --version
+            rustfmt --version
+            sed -i -e "s/cloud.aliyuncs/aliyun/g" /etc/yum.repos.d/*.repo
+            dnf -y --setopt=timeout=50 --setopt=retries=2 install \
+              make gcc gcc-c++ perl perl-IPC-Cmd perl-core perl-FindBin clang clang-devel llvm \
+              libbpf-devel elfutils-libelf-devel zlib-devel openssl-devel pkgconf-pkg-config \
+              git which curl ca-certificates findutils diffutils tar gzip
+            make -C /source build NPM_REGISTRY=https://registry.npmjs.org NPM_REPLACE_REGISTRY_HOST=never
+            printf "%s  %s\n" "$LOCK_HASH" /source/dsh-plugin/pnpm-lock.yaml | sha256sum -c -
+            test -s /source/dsh-plugin/lib/index.js
+            test -s /source/dsh-plugin/lib/types/index.d.ts
+            test ! -e /source/dsh-plugin/package-lock.json
+            npm --prefix /source/dsh-plugin test
+          '
 
       - name: Stage the real payload and write the unmodified RPM spec
         run: |
