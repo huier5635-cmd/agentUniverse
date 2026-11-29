@@ -59,6 +59,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: '1.89.0'
+          components: rustfmt
 
       - name: Install Linux build tools
         run: |
@@ -69,6 +70,7 @@ jobs:
         run: |
           node --version
           rustc --version
+          rustfmt --version
           make -C "$SOURCE_DIR" build NPM_REGISTRY=https://registry.npmjs.org NPM_REPLACE_REGISTRY_HOST=never
           lock="$SOURCE_DIR/dsh-plugin/pnpm-lock.yaml"
           printf '%s  %s\n' "$LOCK_HASH" "$lock" | sha256sum -c -
