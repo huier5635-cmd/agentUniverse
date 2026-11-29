@@ -51,10 +51,10 @@ index 0000000..4a35709
 +UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 diff --git a/contrib/pg_stat_monitor/README.md b/contrib/pg_stat_monitor/README.md
 new file mode 100644
-index 0000000..437c486
+index 0000000..755b305
 --- /dev/null
 +++ b/contrib/pg_stat_monitor/README.md
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,36 @@
 +# Build pg_stat_monitor with IvorySQL
 +
 +The optional target adds [Percona pg_stat_monitor](https://github.com/percona/pg_stat_monitor)
@@ -68,8 +68,14 @@ index 0000000..437c486
 +git -c core.autocrlf=false clone --branch 2.4.1 --depth 1 https://github.com/percona/pg_stat_monitor.git contrib/pg_stat_monitor/upstream
 +$source = 'contrib/pg_stat_monitor/upstream'
 +if ((git -C $source rev-parse HEAD) -ne '33eeadf2a4b7bfe9797fbd867d506a4c0cb176db') { throw 'Unexpected pg_stat_monitor release' }
-+git -C $source -c core.autocrlf=false apply --check --unidiff-zero ../msvc-tranche.patch
-+git -C $source -c core.autocrlf=false apply --unidiff-zero ../msvc-tranche.patch
++$portability = (Resolve-Path -LiteralPath 'contrib/pg_stat_monitor/msvc-tranche.patch').Path
++$hashQuery = (Resolve-Path -LiteralPath "$source/src/hash_query.c").Path
++$utf8 = [Text.UTF8Encoding]::new($false)
++foreach ($file in $portability, $hashQuery) {
++    [IO.File]::WriteAllText($file, [IO.File]::ReadAllText($file).Replace("`r`n", "`n"), $utf8)
++}
++git -C $source -c core.autocrlf=false apply --check --unidiff-zero $portability
++git -C $source -c core.autocrlf=false apply --unidiff-zero $portability
 +meson setup build --vsenv -Dpg_stat_monitor=true
 +meson compile -C build pg_stat_monitor
 +meson install -C build

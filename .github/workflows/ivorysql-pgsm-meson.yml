@@ -56,8 +56,16 @@ jobs:
           git -C $source config core.autocrlf false
           git -C $source fetch --depth=1 https://github.com/percona/pg_stat_monitor.git 33eeadf2a4b7bfe9797fbd867d506a4c0cb176db
           git -C $source checkout --detach FETCH_HEAD
-          git -C $source apply --check --unidiff-zero ../msvc-tranche.patch
-          git -C $source apply --unidiff-zero ../msvc-tranche.patch
+          $portability = (Resolve-Path -LiteralPath 'contrib/pg_stat_monitor/msvc-tranche.patch').Path
+          $hashQuery = (Resolve-Path -LiteralPath "$source/src/hash_query.c").Path
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          foreach ($file in $portability, $hashQuery) {
+            [IO.File]::WriteAllText($file, [IO.File]::ReadAllText($file).Replace("`r`n", "`n"), $utf8)
+          }
+          $upstreamHash = git -C $source rev-parse 'HEAD:src/hash_query.c'
+          if ((git hash-object --no-filters $hashQuery) -cne $upstreamHash) { throw 'Unexpected original hash_query.c' }
+          git -C $source -c core.autocrlf=false apply --check --unidiff-zero $portability
+          git -C $source -c core.autocrlf=false apply --unidiff-zero $portability
           if ((git -C $source hash-object --no-filters src/hash_query.c) -cne '0bdded53a9cc12c47e32d965a2680a58e09d408a') { throw 'Unexpected patched source' }
           meson setup --reconfigure build -Dpg_stat_monitor=true
           meson compile -C build pg_stat_monitor
