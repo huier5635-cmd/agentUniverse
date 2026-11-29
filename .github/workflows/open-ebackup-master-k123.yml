@@ -1,31 +1,36 @@
-name: Verify MasterServer d10 gateway chart compatibility
+name: Verify the open-eBackup MasterServer chart on documented Kubernetes 1.23.6
+
 on:
   push:
-    branches: [ci/open-ebackup-master-chart-20261128]
+    branches: [ci/open-ebackup-master-k123-20261129]
+
 permissions:
   contents: read
+
 jobs:
-  kind:
-    runs-on: ubuntu-24.04
+  legacy:
+    runs-on: ubuntu-22.04
     timeout-minutes: 14
     env:
       PROPOSAL: 6d2b993619dba49d9d904c555db75de00a9bdbc2
+      BASE: 96ecbf1228f9e8c8a9baedcc4722ea06f61ea74b
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Fetch the exact PR guide and pinned Kubernetes tools
+      - name: Fetch the exact guide and chart sources
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/oe-master-chart" "$RUNNER_TEMP/oe-bin"
-          cd "$RUNNER_TEMP/oe-master-chart"
+          mkdir -p "$RUNNER_TEMP/oe-master-legacy" "$RUNNER_TEMP/oe-legacy-bin"
+          cd "$RUNNER_TEMP/oe-master-legacy"
           git init --quiet source
           git -C source fetch --no-tags --depth=1 --filter=blob:none https://gitcode.com/huier325/open-eBackup.git "$PROPOSAL"
           guide='doc/quick_guide/快速入门.md'
           test "$(git -C source rev-parse "$PROPOSAL:$guide")" = 18162b5c71a5e8e6a580eb9169c314fd275b1c39
           git -C source show "$PROPOSAL:$guide" > proposal.md
+          grep -F -- '--kubernetes-version=v1.23.6' proposal.md
+          grep -F 'helm-v3.13.3-linux-arm64.tar.gz' proposal.md
           grep -Fx '    kubectl apply -k traefik-helm-chart-27.0.2/traefik/crds' proposal.md
-          BASE=96ecbf1228f9e8c8a9baedcc4722ea06f61ea74b
           git -C source remote add origin https://gitcode.com/eBackup/open-eBackup.git
           git -C source fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
           test "$(git -C source rev-parse FETCH_HEAD)" = "$BASE"
@@ -39,25 +44,32 @@ jobs:
             https://codeload.github.com/traefik/traefik-helm-chart/tar.gz/refs/tags/v27.0.2 -o chart.tar.gz
           printf '%s\n' '0ac8958c5d8218f181c39c766f708de29d1fe134f06e27105810b154823d1c0b  chart.tar.gz' | sha256sum --check
           tar -xzf chart.tar.gz
-          cd "$RUNNER_TEMP/oe-bin"
-          kind_release=https://github.com/kubernetes-sigs/kind/releases/download/v0.27.0
+      - name: Install Kubernetes 1.23 and both Helm clients
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/oe-legacy-bin"
+          kind_release=https://github.com/kubernetes-sigs/kind/releases/download/v0.13.0
           curl --fail --silent --show-error --location --retry 3 "$kind_release/kind-linux-amd64" -o kind-linux-amd64
           curl --fail --silent --show-error --location --retry 3 "$kind_release/kind-linux-amd64.sha256sum" -o kind.sha256
           sha256sum --check kind.sha256
           mv kind-linux-amd64 kind
-          kubectl_release=https://dl.k8s.io/release/v1.32.2/bin/linux/amd64
+          kubectl_release=https://dl.k8s.io/release/v1.23.6/bin/linux/amd64
           curl --fail --silent --show-error --location --retry 3 "$kubectl_release/kubectl" -o kubectl
           curl --fail --silent --show-error --location --retry 3 "$kubectl_release/kubectl.sha256" -o kubectl.sha256
           printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check
-          curl --fail --silent --show-error --location --retry 3 \
-            https://get.helm.sh/helm-v3.17.4-linux-amd64.tar.gz -o helm.tar.gz
-          printf '%s\n' 'c91e3d7293849eff3b4dc4ea7994c338bcc92f914864d38b5789bab18a1d775d  helm.tar.gz' | sha256sum -c -
-          tar -xzf helm.tar.gz linux-amd64/helm
-          mv linux-amd64/helm helm
-          chmod +x kind kubectl helm
-          echo "$RUNNER_TEMP/oe-bin" >> "$GITHUB_PATH"
-      - name: Check every real gateway manifest before and after Traefik CRDs
+          for version in 3.11.3 3.13.3; do
+            name="helm-v$version-linux-amd64.tar.gz"
+            url="https://get.helm.sh/$name"
+            curl --fail --silent --show-error --location --retry 3 "$url" -o "$name"
+            curl --fail --silent --show-error --location --retry 3 "$url.sha256sum" -o "$name.sha256sum"
+            sha256sum --check "$name.sha256sum"
+            tar -xzf "$name" linux-amd64/helm
+            mv linux-amd64/helm "helm-$version"
+          done
+          mv helm-3.11.3 helm
+          mv helm-3.13.3 helm-guide
+          chmod +x kind kubectl helm helm-guide
+          echo "$RUNNER_TEMP/oe-legacy-bin" >> "$GITHUB_PATH"
+      - name: Verify Chart APIs and server preflight on the guide's cluster
         shell: bash
-        run: |
-          root="$RUNNER_TEMP/oe-master-chart"
-          bash validation/verify_chart.sh "$root"
+        run: bash validation/verify_legacy_chart.sh "$RUNNER_TEMP/oe-master-legacy"
