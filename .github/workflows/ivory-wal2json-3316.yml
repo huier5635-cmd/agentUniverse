@@ -1,0 +1,89 @@
+name: Test IvorySQL wal2json on Windows
+on:
+  push:
+    branches: [ci/ivorysql-wal2json-windows-3316]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install MSVC build prerequisites
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install winflexbison3 -y --no-progress
+          python -m pip install 'meson>=1.3,<2' ninja
+      - name: Check out the pinned IvorySQL Windows port and wal2json release
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git -c core.longpaths=true init db
+          git -C db config core.longpaths true
+          git -C db fetch --depth=1 https://github.com/Muzzammil242/IvorySQL.git 7c1742cde16b699045c94fe053cc8798c1e093cd
+          git -C db checkout --detach FETCH_HEAD
+          $plugin = 'db/contrib/wal2json'
+          git init $plugin
+          git -C $plugin fetch --depth=1 https://github.com/eulerto/wal2json.git 1fd8720d0145fba505822727c30cf0c5cc96f66f
+          git -C $plugin checkout --detach FETCH_HEAD
+          if (Test-Path -LiteralPath "$plugin/meson.build") { throw 'Unexpected existing wal2json Meson recipe' }
+          Copy-Item -LiteralPath 'validation/wal2json/meson.build' -Destination "$plugin/meson.build"
+          Add-Content -LiteralPath 'db/contrib/meson.build' -Value "`nsubdir('wal2json')"
+      - name: Build and install the server and wal2json DLL
+        shell: pwsh
+        working-directory: db
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          meson setup build --vsenv --auto-features=disabled -Duuid=none -Dssl=none -Dbuildtype=release --prefix "$env:GITHUB_WORKSPACE/pg-install"
+          meson compile -C build wal2json
+          meson install -C build
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $library = Join-Path (& "$bin/pg_config.exe" --pkglibdir) 'wal2json.dll'
+          Get-Item -LiteralPath $library | Select-Object Name,Length
+      - name: Verify logical decoding on both listeners
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $env:Path = "$bin;$env:Path"
+          $env:PGCLIENTENCODING = 'UTF8'
+          $cluster = "$env:RUNNER_TEMP/ivory-wal2json"
+          $log = "$env:RUNNER_TEMP/ivory-wal2json.log"
+          & "$bin/initdb.exe" -D $cluster -U postgres -A trust --encoding=UTF8 --no-locale
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o "-p 55437 -h 127.0.0.1 -c ivorysql.port=55438 -c ivorysql.listen_addresses=127.0.0.1 -c wal_level=logical -c max_replication_slots=4" -w start
+          try {
+            $flags = @('-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-U', 'postgres', '-p', '55437', '-d', 'postgres', '-Atq')
+            $allowlist = & "$bin/psql.exe" @flags -c "SELECT setting FROM pg_settings WHERE name = 'output_plugin_libraries'"
+            if ($null -ne $allowlist) {
+              $plugins = @($allowlist -split ',' | ForEach-Object Trim | Where-Object { $_ })
+              if ('wal2json' -notin $plugins) {
+                $plugins += 'wal2json'
+                & "$bin/psql.exe" @flags -c "ALTER SYSTEM SET output_plugin_libraries = '$($plugins -join ',')'"
+                & "$bin/pg_ctl.exe" -D $cluster reload
+                for ($attempt = 0; $attempt -lt 15; $attempt++) {
+                  $active = & "$bin/psql.exe" @flags -c 'SHOW output_plugin_libraries'
+                  if ($active -match '\bwal2json\b') { break }
+                  Start-Sleep -Seconds 1
+                }
+                if ($active -notmatch '\bwal2json\b') { throw 'wal2json plugin allowlist did not reload' }
+              }
+            }
+            python validation/wal2json/verify.py $bin
+          } finally {
+            & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
+          }
+      - name: Print the database log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP/ivory-wal2json.log"
+          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 100 }
