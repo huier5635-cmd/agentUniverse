@@ -1,0 +1,59 @@
+name: Verify IvorySQL 5.6 maintenance database selection
+
+on:
+  push:
+    branches: [ci/ivory-maintenance-db-589-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: verification
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IvorySQL/ivorysql_docs
+          ref: 7c3f4a67e7d3dc92d3046ad54cac4de196aef4f1
+          path: docs
+          persist-credentials: false
+      - name: Render all six changed option paragraphs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq asciidoctor
+          patch="$PWD/verification/validation/maintenance-db-589.patch"
+          git -C docs apply --check --whitespace=error "$patch"
+          git -C docs apply "$patch"
+          git -C docs diff --check
+          python3 - <<'PY'
+          from pathlib import Path
+          for lang in ("EN", "CN"):
+              text = Path("docs", lang, "modules", "ROOT", "pages", "9.adoc").read_text()
+              marker = "if that connection fails" if lang == "EN" else "连接失败时再尝试"
+              paragraphs = [line for line in text.splitlines() if marker in line]
+              assert len(paragraphs) == 3, (lang, paragraphs)
+              assert all("`postgres`" in line and "`template1`" in line for line in paragraphs)
+              Path(lang + ".adoc").write_text("= Maintenance database\n\n" + "\n\n".join(paragraphs) + "\n")
+          PY
+          for language in EN CN; do
+            asciidoctor -o "$language.html" "$language.adoc"
+            test "$(grep -Fo '<code>template1</code>' "$language.html" | wc -l)" = 3
+          done
+          echo 'Rendered all six maintenance database option descriptions.'
+      - name: Extract the verified official IvorySQL package
+        run: |
+          package="$RUNNER_TEMP/ivory-5.6.deb"
+          curl --fail --silent --show-error --location --retry 3 -o "$package" \
+            'https://github.com/IvorySQL/IvorySQL/releases/download/IvorySQL_5.6/IvorySQL-5.6-74c405c-20261016.amd64.deb'
+          printf '%s  %s\n' b11dd376545334a35ccfbbf59c31dac762f838d72090a420791ad16a21d73541 "$package" | sha256sum -c -
+          dpkg-deb -x "$package" "$RUNNER_TEMP/ivory"
+          mapfile -t binaries < <(find "$RUNNER_TEMP/ivory" -type f -name vacuumdb)
+          test "${#binaries[@]}" -eq 1
+          echo "IVORY_BIN=$(dirname "${binaries[0]}")" >> "$GITHUB_ENV"
+      - name: Exercise the three released utilities against a real cluster
+        run: bash verification/validation/verify-release.sh "$IVORY_BIN" "$RUNNER_TEMP/maintenance-db-test"
