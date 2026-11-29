@@ -38,7 +38,7 @@ jobs:
         run: |
           if ((git -C release rev-parse HEAD) -cne $env:RELEASE) { throw 'Wrong IvorySQL release' }
           $archive = "$env:RUNNER_TEMP/ivory-source.tar"
-          git -C release archive --format=tar --output=$archive HEAD
+          git -C release -c core.autocrlf=false archive --format=tar --output=$archive HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory 'db/contrib/pg_stat_monitor' | Out-Null
           tar.exe -xf $archive -C db
@@ -54,9 +54,23 @@ jobs:
           $extension = "$env:RUNNER_TEMP/pgsm-port.patch"
           [IO.File]::WriteAllText($port, [IO.File]::ReadAllText("$inputs/ivorysql-5.6-windows-port.patch").Replace("`r`n", "`n"), $utf8)
           [IO.File]::WriteAllText($extension, [IO.File]::ReadAllText("$inputs/pgsm-port.patch").Replace("`r`n", "`n"), $utf8)
+          if ((git hash-object --no-filters $port) -cne 'f411694a9a671894cd3002d4e1f4bbeadeb84738') {
+            throw 'Unexpected IvorySQL port patch'
+          }
           if ((git hash-object --no-filters $extension) -cne '6425dee666436242897fa08a7298c44b25036d32') {
             throw 'Unexpected pg_stat_monitor patch'
           }
+          $paths = @(Get-Content -LiteralPath $port | Where-Object { $_.StartsWith('--- a/') } | ForEach-Object { $_.Substring(6) })
+          if ($paths.Count -ne 10) { throw 'Unexpected Windows port file count' }
+          foreach ($relative in $paths) {
+            $file = (Resolve-Path -LiteralPath "db/$relative").Path
+            [IO.File]::WriteAllText($file, [IO.File]::ReadAllText($file).Replace("`r`n", "`n"), $utf8)
+            $actual = git hash-object --no-filters $file
+            $expected = git -C release rev-parse "HEAD:$relative"
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Release file $relative differs from its Git blob" }
+          }
+          $hashQuery = (Resolve-Path -LiteralPath 'db/contrib/pg_stat_monitor/src/hash_query.c').Path
+          [IO.File]::WriteAllText($hashQuery, [IO.File]::ReadAllText($hashQuery).Replace("`r`n", "`n"), $utf8)
           git -C db -c core.autocrlf=false apply --check $port
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C db -c core.autocrlf=false apply $port
