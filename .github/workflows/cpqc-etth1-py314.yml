@@ -1,0 +1,78 @@
+name: Verify CPQCTorchkit ETTh1 contributions on Python 3.14
+
+on:
+  push:
+    branches: [ci/cpqc-etth1-py314-20261129]
+
+permissions:
+  contents: read
+
+jobs:
+  etth1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CUDA_VISIBLE_DEVICES: ''
+      OMP_NUM_THREADS: '3'
+      MKL_NUM_THREADS: '3'
+      BASE: 393a5f126e3bf3e26ef5c87a0c60ec4d1eb9e51f
+      OLD_BASE: cbef8d86b297963326b92eeabd9d32be2a640c21
+      DOCS: 8dfc2f73aeef2b3ad1338640eb818515d1c6fa87
+      MSE: 4a37a0b72ed198906e0a0672b0370949e3990aae
+      LIMITS: 2f42739b483afa4a53cc61ec7f41cdd178874219
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: qboson/kaiwu-pytorch-plugin
+          ref: 393a5f126e3bf3e26ef5c87a0c60ec4d1eb9e51f
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Assemble and verify the three exact contributions
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git fetch --no-tags --depth=2 origin \
+            refs/pull/1985/head:refs/heads/mse-test \
+            refs/pull/1986/head:refs/heads/docs-test \
+            refs/pull/1987/head:refs/heads/limits-test
+          test "$(git rev-parse mse-test)" = "$MSE"
+          test "$(git rev-parse docs-test)" = "$DOCS"
+          test "$(git rev-parse limits-test)" = "$LIMITS"
+          test "$(git rev-parse "$MSE^")" = "$OLD_BASE"
+          test "$(git rev-parse "$LIMITS^")" = "$OLD_BASE"
+          git merge-base --is-ancestor "$BASE" "$DOCS"
+          git checkout --detach "$DOCS"
+          git cherry-pick --no-commit "$MSE" "$LIMITS"
+          git diff --cached --check
+          printf 'Combined source tree: %s\n' "$(git write-tree)"
+          for guide in example/qdeq/README.md example/qdeq/README_ZH.md; do
+            grep -Fx 'python example/qdeq/simple/simple_train_example.py --sampler anderson' "$guide"
+            grep -Fx 'python example/qdeq/simple/simple_forecast_example.py --sampler anderson' "$guide"
+          done
+      - name: Install the current upstream Python 3.14 compatibility combination
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install . -r example/qdeq/requirements.txt \
+            kaiwu==1.4.4 numpy==2.3.5 scipy==1.16.3 pytest==9.1.1
+          python -m pip check
+          python -I -c 'import sys; from importlib.metadata import version; assert sys.version_info[:2] == (3,14); print({p:version(p) for p in ("torch","kaiwu","numpy","scipy","pandas")})'
+      - name: Verify weighted MSE and invalid training arguments
+        run: python -m pytest -q tests/test_etth1_train_mse.py tests/test_etth1_training_limits.py
+      - name: Train and forecast using the documented commands and full ETTh1 data
+        run: |
+          set -euo pipefail
+          dataset=example/qdeq/data/ETTh1.csv
+          mkdir -p "$(dirname "$dataset")"
+          curl --fail --location --retry 2 \
+            https://raw.githubusercontent.com/zhouhaoyi/ETDataset/11ab373cf9c9f5be7698e219a5a170e1b1c8a930/ETT-small/ETTh1.csv \
+            --output "$dataset"
+          printf '%s  %s\n' f18de3ad269cef59bb07b5438d79bb3042d3be49bdeecf01c1cd6d29695ee066 "$dataset" | sha256sum -c -
+          python example/qdeq/simple/simple_train_example.py --sampler anderson </dev/null | tee "$RUNNER_TEMP/train.log"
+          test -s example/qdeq/checkpoints/simple_etth1.pt
+          python example/qdeq/simple/simple_forecast_example.py --sampler anderson </dev/null | tee "$RUNNER_TEMP/forecast.log"
+          grep -E '^epoch 2: train mse [0-9]+[.][0-9]+' "$RUNNER_TEMP/train.log"
+          trained="$(grep -E '^test mse [0-9]+[.][0-9]+' "$RUNNER_TEMP/train.log")"
+          forecast="$(sed -n 's/^anderson: \(test mse .*\)$/\1/p' "$RUNNER_TEMP/forecast.log")"
+          test -n "$trained" && test "$trained" = "$forecast"
