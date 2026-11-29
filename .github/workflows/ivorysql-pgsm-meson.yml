@@ -1,0 +1,116 @@
+name: Verify the IvorySQL pg_stat_monitor Meson option on Windows
+
+on:
+  push:
+    branches: [ci/ivorysql-pgsm-meson-3317]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install MSVC build prerequisites
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = "$env:RUNNER_TEMP/win_flex_bison-2.5.26.zip"
+          $tools = "$env:RUNNER_TEMP/winflexbison"
+          Invoke-WebRequest -Uri 'https://github.com/lexxmark/winflexbison/releases/download/v2.5.26/win_flex_bison-2.5.26.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine 'd6b348e63ef2a1101298ace92f70db4ce917af9ac85afd4e822bea9aa7f9e18a') { throw 'Unexpected WinFlexBison archive hash' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $tools
+          $flex = Get-ChildItem -LiteralPath $tools -Recurse -File -Filter 'win_flex.exe' | Select-Object -First 1
+          if ($null -eq $flex -or !(Test-Path -LiteralPath (Join-Path $flex.DirectoryName 'win_bison.exe'))) { throw 'WinFlexBison executables not found' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $flex.DirectoryName
+          python -m pip install 'meson==1.12.1' 'ninja==1.13.2'
+      - name: Check out the Windows port and apply the integration patch
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git -c core.longpaths=true init db
+          git -C db config core.longpaths true
+          git -C db fetch --depth=1 https://github.com/Muzzammil242/IvorySQL.git 7c1742cde16b699045c94fe053cc8798c1e093cd
+          git -C db checkout --detach FETCH_HEAD
+          $patch = "$env:GITHUB_WORKSPACE/validation/pgsm-option/pgsm-option.patch"
+          git -C db apply --check $patch
+          git -C db apply $patch
+      - name: Build and install the optional target with MSVC
+        shell: pwsh
+        working-directory: db
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          meson setup build --vsenv --auto-features=disabled -Duuid=none -Dssl=none -Dbuildtype=release --prefix "$env:GITHUB_WORKSPACE/pg-install"
+          $default = (meson introspect --targets build | Out-String) | ConvertFrom-Json
+          if ($default.name -contains 'pg_stat_monitor') { throw 'The default build unexpectedly includes pg_stat_monitor' }
+          Write-Output 'The default build does not need staged pg_stat_monitor source.'
+          $source = 'contrib/pg_stat_monitor/upstream'
+          git init $source
+          git -C $source config core.autocrlf false
+          git -C $source fetch --depth=1 https://github.com/percona/pg_stat_monitor.git 33eeadf2a4b7bfe9797fbd867d506a4c0cb176db
+          git -C $source checkout --detach FETCH_HEAD
+          git -C $source apply --check --unidiff-zero ../msvc-tranche.patch
+          git -C $source apply --unidiff-zero ../msvc-tranche.patch
+          if ((git -C $source hash-object --no-filters src/hash_query.c) -cne '0bdded53a9cc12c47e32d965a2680a58e09d408a') { throw 'Unexpected patched source' }
+          meson setup --reconfigure build -Dpg_stat_monitor=true
+          meson compile -C build pg_stat_monitor
+          meson install -C build
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $lib = Join-Path (& "$bin/pg_config.exe" --pkglibdir) 'pg_stat_monitor.dll'
+          Get-Item -LiteralPath $lib | Select-Object Name,Length
+          $shared = Join-Path (& "$bin/pg_config.exe" --sharedir) 'extension'
+          $releaseFiles = @(Get-ChildItem -LiteralPath $source -File | Where-Object Name -Match '^pg_stat_monitor(\.control|--.*\.sql)$')
+          $installedFiles = @(Get-ChildItem -LiteralPath $shared -File | Where-Object Name -Match '^pg_stat_monitor(\.control|--.*\.sql)$')
+          $different = @(Compare-Object ($releaseFiles.Name | Sort-Object) ($installedFiles.Name | Sort-Object))
+          if ($different.Count) { $different | Write-Output; throw 'The installed SQL files differ from the release' }
+      - name: Verify query and client address collection on both listeners
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $env:Path = "$bin;$env:Path"
+          $cluster = "$env:RUNNER_TEMP/ivory-pgsm-main"
+          $log = "$env:RUNNER_TEMP/ivory-pgsm-main.log"
+          & "$bin/initdb.exe" -D $cluster -U postgres -A trust --encoding=UTF8 --no-locale
+          $serverOptions = '-p 55437 -h 127.0.0.1 -c ivorysql.port=55438 -c ivorysql.listen_addresses=127.0.0.1'
+          $flags = @('-X','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-U','postgres')
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o $serverOptions -w start
+          try {
+            $preloaded = & "$bin/psql.exe" @flags -p 55437 -d postgres -Atc 'SHOW shared_preload_libraries'
+          } finally {
+            & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
+          }
+          $libraries = @($preloaded -split ',' | ForEach-Object Trim | Where-Object { $_ })
+          if ('pg_stat_monitor' -notin $libraries) { $libraries += 'pg_stat_monitor' }
+          Add-Content -LiteralPath "$cluster/postgresql.conf" -Value "shared_preload_libraries = '$($libraries -join ',')'"
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o $serverOptions -w start
+          try {
+            $targets = [ordered]@{pgsm_pg = 55437; pgsm_ora = 55438}
+            foreach ($database in $targets.Keys) {
+              $port = $targets[$database]
+              $tag = "ivory_${database}_probe"
+              & "$bin/psql.exe" @flags -p 55437 -d postgres -c "CREATE DATABASE $database"
+              & "$bin/psql.exe" @flags -p $port -d $database -c 'CREATE EXTENSION pg_stat_monitor'
+              $version = & "$bin/psql.exe" @flags -p $port -d $database -Atc "SELECT extversion FROM pg_catalog.pg_extension WHERE extname = 'pg_stat_monitor'"
+              if ($version -cne '2.4') { throw "$database unexpectedly installed $version" }
+              & "$bin/psql.exe" @flags -p $port -d $database -c "SELECT 42 AS $tag"
+              $found = & "$bin/psql.exe" @flags -p $port -d $database -Atc "SELECT EXISTS (SELECT 1 FROM pg_stat_monitor WHERE datname = current_database() AND (query LIKE 'SELECT % AS $tag' OR query LIKE 'SELECT % AS $tag;') AND client_ip = '127.0.0.1'::inet)"
+              if ($found -cne 't') { throw "$database did not collect the probe and its client address" }
+              Write-Output "${database}: pg_stat_monitor 2.4 recorded the query and IPv4 address on port $port."
+            }
+          } finally {
+            & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
+          }
+      - name: Print database log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP/ivory-pgsm-main.log"
+          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 100 }

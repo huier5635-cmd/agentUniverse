@@ -1,0 +1,138 @@
+diff --git a/contrib/meson.build b/contrib/meson.build
+index 94663b2..8756848 100644
+--- a/contrib/meson.build
++++ b/contrib/meson.build
+@@ -56,6 +56,9 @@ subdir('pg_plan_advice')
+ subdir('pg_prewarm')
+ subdir('pgrowlocks')
+ subdir('pg_stash_advice')
++if get_option('pg_stat_monitor')
++  subdir('pg_stat_monitor')
++endif
+ subdir('pg_stat_statements')
+ subdir('pgstattuple')
+ subdir('pg_surgery')
+diff --git a/contrib/pg_stat_monitor/.gitignore b/contrib/pg_stat_monitor/.gitignore
+new file mode 100644
+index 0000000..9aca066
+--- /dev/null
++++ b/contrib/pg_stat_monitor/.gitignore
+@@ -0,0 +1 @@
++/upstream/
+diff --git a/contrib/pg_stat_monitor/LICENSE.percona b/contrib/pg_stat_monitor/LICENSE.percona
+new file mode 100644
+index 0000000..4a35709
+--- /dev/null
++++ b/contrib/pg_stat_monitor/LICENSE.percona
+@@ -0,0 +1,24 @@
++
++pg_stat_monitor - Statistics collector for PostgreSQL.
++
++Portions Copyright © 2018-2020, Percona LLC and/or its affiliates
++
++Portions Copyright (c) 1996-2020, PostgreSQL Global Development Group
++
++Portions Copyright (c) 1994, The Regents of the University of California
++
++Permission to use, copy, modify, and distribute this software and its
++documentation for any purpose, without fee, and without a written agreement is
++hereby granted, provided that the above copyright notice and this paragraph and
++the following two paragraphs appear in all copies.
++
++IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE TO ANY PARTY FOR DIRECT,
++INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING LOST PROFITS,
++ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS DOCUMENTATION, EVEN IF THE
++COPYRIGHT HOLDER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++THE COPYRIGHT HOLDER SPECIFICALLY DISCLAIMS ANY WARRANTIES, INCLUDING, BUT NOT
++LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
++PARTICULAR PURPOSE. THE SOFTWARE PROVIDED HEREUNDER IS ON AN "AS IS" BASIS, AND
++THE COPYRIGHT HOLDER HAS NO OBLIGATIONS TO PROVIDE MAINTENANCE, SUPPORT,
++UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+diff --git a/contrib/pg_stat_monitor/README.md b/contrib/pg_stat_monitor/README.md
+new file mode 100644
+index 0000000..437c486
+--- /dev/null
++++ b/contrib/pg_stat_monitor/README.md
+@@ -0,0 +1,30 @@
++# Build pg_stat_monitor with IvorySQL
++
++The optional target adds [Percona pg_stat_monitor](https://github.com/percona/pg_stat_monitor)
++to the server build using its own Meson file. The target is disabled by default.
++
++From the IvorySQL source directory, stage the tested Percona release and
++apply its MSVC portability patch. Add any other Meson options needed for
++your IvorySQL build.
++
++```powershell
++git -c core.autocrlf=false clone --branch 2.4.1 --depth 1 https://github.com/percona/pg_stat_monitor.git contrib/pg_stat_monitor/upstream
++$source = 'contrib/pg_stat_monitor/upstream'
++if ((git -C $source rev-parse HEAD) -ne '33eeadf2a4b7bfe9797fbd867d506a4c0cb176db') { throw 'Unexpected pg_stat_monitor release' }
++git -C $source -c core.autocrlf=false apply --check --unidiff-zero ../msvc-tranche.patch
++git -C $source -c core.autocrlf=false apply --unidiff-zero ../msvc-tranche.patch
++meson setup build --vsenv -Dpg_stat_monitor=true
++meson compile -C build pg_stat_monitor
++meson install -C build
++```
++
++The patch computes the shared-memory tranche ID before calling
++`dsa_create_in_place`. It preserves the upstream PostgreSQL version check.
++The patch contains context from Percona's source under the PostgreSQL
++License in [`LICENSE.percona`](LICENSE.percona).
++
++Append `pg_stat_monitor` to the existing `shared_preload_libraries` list and
++restart the server. In a fresh UTF-8 test database, run
++`CREATE EXTENSION pg_stat_monitor` and then `SELECT 42 AS ivory_pgsm_probe`.
++From another local connection to the same database, check that the
++`pg_stat_monitor` view records the query and the loopback client address.
+diff --git a/contrib/pg_stat_monitor/meson.build b/contrib/pg_stat_monitor/meson.build
+new file mode 100644
+index 0000000..a05cf95
+--- /dev/null
++++ b/contrib/pg_stat_monitor/meson.build
+@@ -0,0 +1,6 @@
++pg_stat_monitor_fs = import('fs')
++if not pg_stat_monitor_fs.is_file('upstream/meson.build')
++  error('Stage pg_stat_monitor 2.4.1 as described in contrib/pg_stat_monitor/README.md.')
++endif
++
++subdir('upstream')
+diff --git a/contrib/pg_stat_monitor/msvc-tranche.patch b/contrib/pg_stat_monitor/msvc-tranche.patch
+new file mode 100644
+index 0000000..c086b72
+--- /dev/null
++++ b/contrib/pg_stat_monitor/msvc-tranche.patch
+@@ -0,0 +1,19 @@
++diff --git a/src/hash_query.c b/src/hash_query.c
++index ab9bc6e..0bdded5 100644
++--- a/src/hash_query.c
+++++ b/src/hash_query.c
++@@ -107,0 +108 @@ pgsm_startup(void)
+++		int			tranche_id;
++@@ -118,2 +118,0 @@ pgsm_startup(void)
++-		dsa = dsa_create_in_place(pgsm->raw_dsa_area,
++-								  pgsm_query_area_size(),
++@@ -121 +120 @@ pgsm_startup(void)
++-								  LWLockNewTrancheId("pg_stat_monitor_dsa"), 0);
+++		tranche_id = LWLockNewTrancheId("pg_stat_monitor_dsa");
++@@ -123 +122 @@ pgsm_startup(void)
++-								  LWLockNewTrancheId(), 0);
+++		tranche_id = LWLockNewTrancheId();
++@@ -124,0 +124,3 @@ pgsm_startup(void)
+++		dsa = dsa_create_in_place(pgsm->raw_dsa_area,
+++								  pgsm_query_area_size(),
+++								  tranche_id, 0);
+diff --git a/meson_options.txt b/meson_options.txt
+index b5c371e..c164c21 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -149,6 +149,9 @@ option('tcl_version', type: 'string', value: 'tcl',
+ option('readline', type: 'feature', value: 'auto',
+   description: 'Use GNU Readline or BSD Libedit for editing')
+ 
++option('pg_stat_monitor', type: 'boolean', value: false,
++  description: 'Build pg_stat_monitor from locally supplied source')
++
+ option('selinux', type: 'feature', value: 'auto',
+   description: 'SELinux support')
+ 
