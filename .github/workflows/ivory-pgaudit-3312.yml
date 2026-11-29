@@ -1,4 +1,4 @@
-name: Test IvorySQL pgAudit on Windows
+name: Test the IvorySQL pgAudit Meson option
 on:
   push:
     branches: [ci/ivorysql-pgaudit-windows-3312]
@@ -34,16 +34,20 @@ jobs:
           git -C db config core.longpaths true
           git -C db fetch --no-tags --depth=1 https://github.com/Muzzammil242/IvorySQL.git 7c1742cde16b699045c94fe053cc8798c1e093cd
           git -C db checkout --detach FETCH_HEAD
-          $extension = 'db/contrib/pgaudit'
-          git init $extension
-          git -C $extension fetch --no-tags --depth=1 https://github.com/pgaudit/pgaudit.git 62e7f8154835f99e356c58431a681610f75b94b2
-          git -C $extension checkout --detach FETCH_HEAD
-          if (Test-Path -LiteralPath "$extension/meson.build") { throw 'Unexpected existing pgAudit Meson recipe' }
-          Copy-Item -LiteralPath 'validation/pgaudit/meson.build' -Destination "$extension/meson.build"
-          Add-Content -LiteralPath 'db/contrib/meson.build' -Value "`nsubdir('pgaudit')"
+          $patch = "$env:GITHUB_WORKSPACE/validation/pgaudit/ivorysql-pgaudit-submission.patch"
+          git -C db apply --check $patch
+          git -C db apply $patch
+          git init pgaudit-source
+          git -C pgaudit-source fetch --no-tags --depth=1 https://github.com/pgaudit/pgaudit.git 62e7f8154835f99e356c58431a681610f75b94b2
+          git -C pgaudit-source checkout --detach FETCH_HEAD
           Push-Location db
           try {
             meson setup build --vsenv --auto-features=disabled -Duuid=none -Dssl=none -Dbuildtype=release --prefix "$env:GITHUB_WORKSPACE/pg-install"
+            $targets = (meson introspect --targets build | Out-String) | ConvertFrom-Json
+            if ($targets.name -contains 'pgaudit') { throw 'The default build unexpectedly includes pgAudit' }
+            Write-Output 'The default build does not require or include pgAudit.'
+            Copy-Item -LiteralPath '../pgaudit-source/pgaudit.c','../pgaudit-source/pgaudit.control','../pgaudit-source/pgaudit--19.0.sql' -Destination 'contrib/pgaudit'
+            meson setup --reconfigure build -Dpgaudit=true
             meson compile -C build pgaudit
             meson install -C build
           } finally {
@@ -76,7 +80,7 @@ jobs:
           Add-Content -LiteralPath $config -Value "shared_preload_libraries = '$($libraries -join ',')'"
           & "$bin/pg_ctl.exe" -D $cluster -l $log -o $options -w start
           try {
-            python validation/pgaudit/verify.py $bin $log
+            python db/contrib/pgaudit/verify.py $bin $log
           } finally {
             & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
           }
