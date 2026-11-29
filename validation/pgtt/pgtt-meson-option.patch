@@ -1,0 +1,168 @@
+diff --git a/contrib/meson.build b/contrib/meson.build
+index 94663b2..8523557 100644
+--- a/contrib/meson.build
++++ b/contrib/meson.build
+@@ -60,6 +60,9 @@ subdir('pg_stat_statements')
+ subdir('pgstattuple')
+ subdir('pg_surgery')
+ subdir('pg_trgm')
++if get_option('pgtt')
++  subdir('pgtt')
++endif
+ subdir('pg_visibility')
+ subdir('pg_walinspect')
+ subdir('postgres_fdw')
+diff --git a/contrib/pgtt/.gitignore b/contrib/pgtt/.gitignore
+new file mode 100644
+index 0000000..eac0b69
+--- /dev/null
++++ b/contrib/pgtt/.gitignore
+@@ -0,0 +1,4 @@
++/pgtt.c
++/pgtt.control
++/sql/
++/updates/
+diff --git a/contrib/pgtt/README.md b/contrib/pgtt/README.md
+new file mode 100644
+index 0000000..f675272
+--- /dev/null
++++ b/contrib/pgtt/README.md
+@@ -0,0 +1,29 @@
++# Build pgtt with IvorySQL
++
++The optional Meson target builds [pgtt](https://github.com/darold/pgtt), an
++extension for global temporary tables, alongside IvorySQL. The default build
++does not require pgtt source. The recipe installs the pgtt 4.5 extension
++scripts and upgrade paths from the upstream release.
++
++From the IvorySQL source directory in PowerShell, stage the pgtt 4.5 files and
++build with MSVC and Meson. Add the options required by your IvorySQL build.
++
++```powershell
++git clone --branch v4.5 --depth 1 https://github.com/darold/pgtt.git ../pgtt-4.5
++Copy-Item -LiteralPath ../pgtt-4.5/pgtt.c,../pgtt-4.5/pgtt.control -Destination contrib/pgtt
++Copy-Item -LiteralPath ../pgtt-4.5/sql,../pgtt-4.5/updates -Destination contrib/pgtt -Recurse
++meson setup build --vsenv -Dpgtt=true
++meson compile -C build
++meson install -C build
++```
++
++On a disposable test cluster, create a fresh database and run
++`psql -X -v ON_ERROR_STOP=1 -Atq -d <database> -f contrib/pgtt/verify.sql`.
++It installs and loads pgtt, then verifies both commit modes. The expected
++row counts before commit are 2 and 3, and after commit they are 2 and 0.
++In a new connection to the same database, run `LOAD 'pgtt'` followed by
++`SELECT count(*) FROM gtt_keep`. This returns 0. The table definition is
++shared across sessions and its rows are private to each session.
++
++See the [pgtt 4.5 documentation](https://github.com/darold/pgtt/tree/v4.5)
++for configuration and usage.
+diff --git a/contrib/pgtt/meson.build b/contrib/pgtt/meson.build
+new file mode 100644
+index 0000000..bc3270d
+--- /dev/null
++++ b/contrib/pgtt/meson.build
+@@ -0,0 +1,66 @@
++pgtt_fs = import('fs')
++foreach pgtt_input : ['pgtt.c', 'pgtt.control']
++  if not pgtt_fs.is_file(pgtt_input)
++    error(pgtt_input + ' is missing. See contrib/pgtt/README.md for source setup.')
++  endif
++endforeach
++
++pgtt_sources = files('pgtt.c')
++
++if host_system == 'windows'
++  pgtt_sources += rc_lib_gen.process(win32ver_rc, extra_args: [
++    '--NAME', 'pgtt',
++    '--FILEDESC', 'pgtt - global temporary tables',])
++endif
++
++pgtt = shared_module('pgtt',
++  pgtt_sources,
++  kwargs: contrib_mod_args + {
++    'dependencies': contrib_mod_args['dependencies'] + [libpq],
++  },
++)
++contrib_targets += pgtt
++
++install_data(
++  'pgtt.control',
++  'sql/pgtt--2.0.0.sql',
++  'sql/pgtt--2.1.0.sql',
++  'sql/pgtt--2.10.0.sql',
++  'sql/pgtt--2.2.0.sql',
++  'sql/pgtt--2.3.0.sql',
++  'sql/pgtt--2.4.0.sql',
++  'sql/pgtt--2.5.0.sql',
++  'sql/pgtt--2.6.0.sql',
++  'sql/pgtt--2.7.0.sql',
++  'sql/pgtt--2.8.0.sql',
++  'sql/pgtt--2.9.0.sql',
++  'sql/pgtt--3.0.0.sql',
++  'sql/pgtt--3.1.0.sql',
++  'sql/pgtt--3.2.0.sql',
++  'sql/pgtt--4.0.0.sql',
++  'sql/pgtt--4.1.0.sql',
++  'sql/pgtt--4.2.0.sql',
++  'sql/pgtt--4.3.0.sql',
++  'sql/pgtt--4.4.0.sql',
++  'sql/pgtt--4.5.0.sql',
++  'updates/pgtt--2.0.0--2.1.0.sql',
++  'updates/pgtt--2.1.0--2.2.0.sql',
++  'updates/pgtt--2.10.0--3.0.0.sql',
++  'updates/pgtt--2.2.0--2.3.0.sql',
++  'updates/pgtt--2.3.0--2.4.0.sql',
++  'updates/pgtt--2.4.0--2.5.0.sql',
++  'updates/pgtt--2.5.0--2.6.0.sql',
++  'updates/pgtt--2.6.0--2.7.0.sql',
++  'updates/pgtt--2.7.0--2.8.0.sql',
++  'updates/pgtt--2.8.0--2.9.0.sql',
++  'updates/pgtt--2.9.0--2.10.0.sql',
++  'updates/pgtt--3.0.0--3.1.0.sql',
++  'updates/pgtt--3.1.0--3.2.0.sql',
++  'updates/pgtt--3.2.0--4.0.0.sql',
++  'updates/pgtt--4.0.0--4.1.0.sql',
++  'updates/pgtt--4.1.0--4.2.0.sql',
++  'updates/pgtt--4.2.0--4.3.0.sql',
++  'updates/pgtt--4.3.0--4.4.0.sql',
++  'updates/pgtt--4.4.0--4.5.0.sql',
++  kwargs: contrib_data_args,
++)
+diff --git a/contrib/pgtt/verify.sql b/contrib/pgtt/verify.sql
+new file mode 100644
+index 0000000..acfff0e
+--- /dev/null
++++ b/contrib/pgtt/verify.sql
+@@ -0,0 +1,16 @@
++CREATE EXTENSION pgtt;
++LOAD 'pgtt';
++SELECT 'version=' || extversion FROM pg_catalog.pg_extension WHERE extname = 'pgtt';
++SELECT 'enabled=' || current_setting('pgtt.enabled');
++CREATE /*GLOBAL*/ TEMPORARY TABLE gtt_keep (id integer) ON COMMIT PRESERVE ROWS;
++CREATE /*GLOBAL*/ TEMPORARY TABLE gtt_clear (id integer) ON COMMIT DELETE ROWS;
++BEGIN;
++INSERT INTO gtt_keep VALUES (1), (2);
++INSERT INTO gtt_clear VALUES (3), (4), (5);
++SELECT 'keep-before=' || count(*) FROM gtt_keep;
++SELECT 'clear-before=' || count(*) FROM gtt_clear;
++COMMIT;
++SELECT 'keep-after=' || count(*) FROM gtt_keep;
++SELECT 'clear-after=' || count(*) FROM gtt_clear;
++SELECT 'registered=' || count(*) FROM pgtt_schema.pg_global_temp_tables
++WHERE nspname = 'pgtt_schema' AND relname IN ('gtt_keep', 'gtt_clear');
+\ No newline at end of file
+diff --git a/meson_options.txt b/meson_options.txt
+index b5c371e..1d105fe 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -146,6 +146,9 @@ option('pltcl', type: 'feature', value: 'auto',
+ option('tcl_version', type: 'string', value: 'tcl',
+   description: 'Tcl version')
+ 
++option('pgtt', type: 'boolean', value: false,
++  description: 'Build pgtt from locally supplied source')
++
+ option('readline', type: 'feature', value: 'auto',
+   description: 'Use GNU Readline or BSD Libedit for editing')
+ 
