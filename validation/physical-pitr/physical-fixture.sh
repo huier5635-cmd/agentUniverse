@@ -84,7 +84,7 @@ docker exec -e "PITR_TEST_PASSWORD=$PITR_TEST_PASSWORD" pitr-xtra /bin/sh -ec '
 grep -F 'completed OK!' "$fixture/backup-command.log"
 docker cp pitr-xtra:/backup/snapshot/xtrabackup_info "$fixture/backup/xtrabackup_info"
 grep -E '^(binlog_pos|end_time)[[:space:]]*=' "$fixture/backup/xtrabackup_info"
-docker exec pitr-xtra cat /backup/snapshot/xtrabackup_binlog_info
+docker cp pitr-xtra:/backup/snapshot/xtrabackup_binlog_info "$fixture/backup/xtrabackup_binlog_info"
 coordinate=$(python3 - "$fixture/backup/xtrabackup_info" <<'PY'
 from pathlib import Path
 import re
@@ -99,6 +99,8 @@ PY
 )
 read -r first position <<< "$coordinate"
 [[ $first =~ ^mysql-bin\.[0-9]+$ && $position =~ ^[0-9]+$ ]]
+read -r backup_first backup_position _ < "$fixture/backup/xtrabackup_binlog_info"
+test "$first:$position" = "$backup_first:$backup_position"
 newer_start=$(date +%s)
 sql pitr-source "USE pitr_fixture; INSERT INTO events VALUES (1, 'first log'); CREATE TEMPORARY TABLE replay_tmp (id INT); INSERT INTO replay_tmp VALUES (2); FLUSH BINARY LOGS; INSERT INTO events SELECT id, 'second log' FROM replay_tmp; DROP TEMPORARY TABLE replay_tmp"
 second=$(sql pitr-source 'SHOW BINARY LOG STATUS' | cut -f1)
@@ -112,9 +114,10 @@ chmod a+r "$fixture/archive/older/$first" "$fixture/archive/newer/mysql_fixture_
 touch "$fixture/archive/newer/mysql_fixture_serial/mysql-bin.index"
 printf 'older;%s~%s\nnewer;%s~%s\n' "$archive_start" "$cutoff" \
   "$newer_start" "$((cutoff + 4))" > "$fixture/archive/snapshot.meta"
-second_size=$(stat -c%s "$fixture/archive/newer/mysql_fixture_serial/$second")
-printf 'Snapshot position %s; rotated file size %s bytes\n' "$position" "$second_size"
-test "$position" -gt "$second_size"
+first_size=$(stat -c%s "$fixture/archive/older/$first")
+printf 'Snapshot position %s within %s (%s bytes)\n' "$position" "$first" "$first_size"
+test "$position" -ge 4
+test "$position" -lt "$first_size"
 test "$(sql pitr-source 'SELECT GROUP_CONCAT(id ORDER BY id) FROM pitr_fixture.events')" = 0,1,2,3
 
 docker exec pitr-xtra xtrabackup --prepare --target-dir=/backup/snapshot \

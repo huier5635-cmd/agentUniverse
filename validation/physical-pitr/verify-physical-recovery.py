@@ -89,7 +89,7 @@ def main():
 
     metadata = scope["parse_xtrabackup_info"](fixture / "backup/xtrabackup_info")
     assert metadata["binlog_filename"] == first.name
-    assert int(metadata["binlog_position"]) > second.stat().st_size
+    assert 4 <= int(metadata["binlog_position"]) < first.stat().st_size
     assert task.get_log_restore_files(scope["convert_to_timestamp"](metadata["end_time"]), first.name) == (
         True, [str(first), str(second)],
     )

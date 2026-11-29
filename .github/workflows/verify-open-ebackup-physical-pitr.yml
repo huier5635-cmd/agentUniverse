@@ -67,6 +67,8 @@ jobs:
               launcher = launcher.replace(old, new, 1)
           output.write_text(launcher, encoding="utf-8")
           PY
+          test "$(git hash-object "$prefix/service/restore/log_restore.py")" = 39f6b8e890e60e7f4678bdf56743455c282547ce
+          test "$(git hash-object "$prefix/utils/common_func.py")" = b04e2188ebc95192d181aa7f61f936768b457c38
           timeout 130 "$python" "$validation/verify-physical-recovery.py" "$source" combined
       - name: Clean up the isolated MySQL fixtures
         if: always()
