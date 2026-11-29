@@ -1,0 +1,3 @@
+system_dee	dee_base_parser	dee_indexer	dee_anti_ransomware	dee_db_anonymization	dee_global_search	dee_initcontainer
+system_dme	dme_vmware	dme_unifiedbackupcontroller	dme_replication	dme_openstorageapi	dme_jobmanager	dme_openstorageapi_data	dme_openstorageapi_controller	dme_nginx	dme_dns	dme_initcontainer	dme_dmc	dme_archive	dmc_nginx	dma_nginx	dme-openstorageapi-csi-snapshotter	dme-openstorageapi-csi-provisioner	dme-openstorageapi-csi-node-driver-registrar	dme-openstorageapi-snapshot-controller	dme-openstorageapi-csi-attacher	dme-openstorageapi-oceanprotect-csi
+system_pm	pm-database-version-migration	pm-protection-service	pm-gui	pm-nginx	pm-system-base	om	sftp	gaussdb	kafka	elasticsearch	redis	zookeeper	pm-config

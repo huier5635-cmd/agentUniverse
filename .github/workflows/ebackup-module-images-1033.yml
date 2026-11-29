@@ -1,0 +1,48 @@
+name: Verify open-eBackup module image packaging
+on:
+  push:
+    branches: [ci/ebackup-module-images-1033]
+
+permissions:
+  contents: read
+
+jobs:
+  packaging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify compressor availability
+        run: |
+          command -v xz
+          command -v gzip
+          if ! command -v pigz; then
+            sudo apt-get update
+            sudo apt-get install -y pigz
+          fi
+      - name: Compare real Docker manifests for all module and compressor combinations
+        run: |
+          root="$RUNNER_TEMP/open-ebackup"
+          file=src/DPAProduct/build/docker_helm_build.sh
+          base=96ecbf1228f9e8c8a9baedcc4722ea06f61ea74b
+          fixtures="$GITHUB_WORKSPACE/validation/ebackup-module-images"
+          mkdir -p "$root/$(dirname "$file")"
+          curl --fail --silent --show-error --retry 3 \
+            "https://api.gitcode.com/api/v5/repos/eBackup/open-eBackup/contents/$file?ref=$base" \
+            -o "$root/official.json"
+          python3 - "$root/official.json" "$root/$file" <<'PY'
+          import base64
+          import json
+          from pathlib import Path
+          import sys
+          row = json.loads(Path(sys.argv[1]).read_text())
+          assert row["sha"] == "9eea940c99d8c39f45fbb23c2e56cc79eab4d0e9"
+          Path(sys.argv[2]).write_bytes(base64.b64decode(row["content"]))
+          PY
+          git -C "$root" -c core.autocrlf=false apply "$GITHUB_WORKSPACE/validation/docker-xz.patch"
+          cp "$root/$file" "$root/baseline.sh"
+          git -C "$root" -c core.autocrlf=false apply --check "$fixtures/module-image-selection.patch"
+          git -C "$root" -c core.autocrlf=false apply "$fixtures/module-image-selection.patch"
+          bash "$fixtures/verify.sh" "$root/baseline.sh" "$root/$file" "$fixtures/expected-modules.tsv"
