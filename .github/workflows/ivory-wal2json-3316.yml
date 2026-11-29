@@ -54,7 +54,7 @@ jobs:
           if ($targets.name -contains 'wal2json') { throw 'The default build unexpectedly includes wal2json' }
           Write-Output 'The default build does not require or include wal2json.'
           Copy-Item -LiteralPath '../wal2json-source/wal2json.c' -Destination 'contrib/wal2json/wal2json.c'
-          meson configure build -Dwal2json=true
+          meson setup --reconfigure build -Dwal2json=true
           meson compile -C build wal2json
           meson install -C build
           $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
