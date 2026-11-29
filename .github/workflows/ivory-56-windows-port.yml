@@ -1,0 +1,112 @@
+name: Try the IvorySQL 5.6 Windows port with pg_stat_monitor
+
+on:
+  push:
+    branches: [ci/ivory-pgsm-5-6-port-20261129]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      RELEASE: 74c405c9c355a8167322b3749bbc1b982a0eb0c0
+      PGSM_RELEASE: 33eeadf2a4b7bfe9797fbd867d506a4c0cb176db
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: validation
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IvorySQL/IvorySQL
+          ref: 74c405c9c355a8167322b3749bbc1b982a0eb0c0
+          path: release
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the Windows build tools
+        run: |
+          choco install winflexbison3 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install 'meson>=1.3,<2' ninja
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assemble the exact release and tested port patches
+        run: |
+          if ((git -C release rev-parse HEAD) -cne $env:RELEASE) { throw 'Wrong IvorySQL release' }
+          $archive = "$env:RUNNER_TEMP/ivory-source.tar"
+          git -C release archive --format=tar --output=$archive HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory 'db/contrib/pg_stat_monitor' | Out-Null
+          tar.exe -xf $archive -C db
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pgsm = "$env:RUNNER_TEMP/pgsm.tar.gz"
+          curl.exe --fail --location --retry 2 --output $pgsm "https://codeload.github.com/percona/pg_stat_monitor/tar.gz/$env:PGSM_RELEASE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar.exe -xzf $pgsm --strip-components=1 -C db/contrib/pg_stat_monitor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          $inputs = "$env:GITHUB_WORKSPACE/validation/validation"
+          $port = "$env:RUNNER_TEMP/ivorysql-5.6-windows-port.patch"
+          $extension = "$env:RUNNER_TEMP/pgsm-port.patch"
+          [IO.File]::WriteAllText($port, [IO.File]::ReadAllText("$inputs/ivorysql-5.6-windows-port.patch").Replace("`r`n", "`n"), $utf8)
+          [IO.File]::WriteAllText($extension, [IO.File]::ReadAllText("$inputs/pgsm-port.patch").Replace("`r`n", "`n"), $utf8)
+          if ((git hash-object --no-filters $extension) -cne '6425dee666436242897fa08a7298c44b25036d32') {
+            throw 'Unexpected pg_stat_monitor patch'
+          }
+          git -C db -c core.autocrlf=false apply --check $port
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C db -c core.autocrlf=false apply $port
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C db/contrib/pg_stat_monitor -c core.autocrlf=false apply $extension
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git hash-object --no-filters 'db/contrib/pg_stat_monitor/src/hash_query.c') -cne '0bdded53a9cc12c47e32d965a2680a58e09d408a') {
+            throw 'The pg_stat_monitor source differs from the verified patch'
+          }
+          Add-Content -LiteralPath 'db/contrib/meson.build' -Value "`nsubdir('pg_stat_monitor')"
+          Write-Output 'Assembled the 5.6 release with the Windows port and extension patches'
+      - name: Configure with MSVC and install the server and extension
+        working-directory: db
+        run: |
+          meson setup build --vsenv --auto-features=disabled -Duuid=none -Dssl=none -Dbuildtype=release --prefix "$env:GITHUB_WORKSPACE/pg-install"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = "$env:RUNNER_TEMP/ivory-56-port-install.log"
+          meson install -C build *> $log
+          $result = $LASTEXITCODE
+          if ($result -ne 0) {
+            Select-String -LiteralPath $log -Pattern 'FAILED:|fatal error|error C[0-9]{4}|error LNK[0-9]{4}' | Select-Object -First 25
+            Get-Content -LiteralPath $log -Tail 50
+            exit $result
+          }
+          Write-Output 'Installed the Win32 libpq, the full server and pg_stat_monitor'
+      - name: Start the 5.6 server and verify monitoring through a loopback socket
+        working-directory: db
+        run: |
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $cluster = "$env:RUNNER_TEMP/ivory-56-port"
+          $log = "$env:RUNNER_TEMP/ivory-56-port-server.log"
+          $env:Path = "$bin;$env:Path"
+          $version = & "$bin/pg_config.exe" --version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '18\.6') { throw "Wrong installed server: $version" }
+          Write-Output $version
+          & "$bin/initdb.exe" -D $cluster -U postgres -A trust --encoding=UTF8 --no-locale
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath "$cluster/postgresql.conf" -Value "shared_preload_libraries = 'pg_stat_monitor'"
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o '-p 55437 -h 127.0.0.1' -w start
+          if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $log; exit $LASTEXITCODE }
+          try {
+            $conn = @('-X','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p','55437','-U','postgres','-d','postgres')
+            & "$bin/psql.exe" @conn -c 'CREATE EXTENSION pg_stat_monitor;'
+            if ($LASTEXITCODE -ne 0) { throw 'CREATE EXTENSION failed' }
+            & "$bin/psql.exe" @conn -c 'SELECT 42 AS ivory56_monitor_smoke;'
+            if ($LASTEXITCODE -ne 0) { throw 'The monitored query failed' }
+            $observed = & "$bin/psql.exe" @conn -Atc "SELECT EXISTS (SELECT 1 FROM pg_stat_monitor WHERE query LIKE '%AS ivory56_monitor_smoke%' AND client_ip = '127.0.0.1'::inet);"
+            if ($LASTEXITCODE -ne 0 -or $observed -ne 't') { throw 'The query or client IP was not recorded' }
+            Write-Output 'Verified CREATE EXTENSION, query recording and IPv4 on the ported 5.6 server'
+          } finally {
+            & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
+          }

@@ -1,0 +1,238 @@
+--- a/contrib/ivorysql_ora/preload_ora_misc.sql
++++ b/contrib/ivorysql_ora/preload_ora_misc.sql
+@@ -17,6 +17,3 @@
+ CREATE CAST (sys.urowid AS sys.rowid) WITH INOUT AS IMPLICIT;
+ 
+ --
+--- Plugin uuid-ossp
+---
+-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+--- a/contrib/ivorysql_ora/src/builtin_functions/builtin_functions--1.0.sql
++++ b/contrib/ivorysql_ora/src/builtin_functions/builtin_functions--1.0.sql
+@@ -147,7 +147,7 @@
+ /* trim/ltrim/rtrim functions */
+ CREATE FUNCTION sys.rtrim(sys.oravarcharchar)
+ RETURNS oravarcharchar
+-AS 'MODULE_PATHNAME','rtrim1'
++AS 'MODULE_PATHNAME','ora_rtrim1'
+ LANGUAGE C
+ PARALLEL SAFE
+ STRICT
+@@ -163,7 +163,7 @@
+ 
+ CREATE FUNCTION sys.ltrim(sys.oravarcharchar)
+ RETURNS oravarcharchar
+-AS 'MODULE_PATHNAME','ltrim1'
++AS 'MODULE_PATHNAME','ora_ltrim1'
+ LANGUAGE C
+ PARALLEL SAFE
+ STRICT
+--- a/contrib/ivorysql_ora/src/builtin_functions/character_datatype_functions.c
++++ b/contrib/ivorysql_ora/src/builtin_functions/character_datatype_functions.c
+@@ -46,9 +46,9 @@
+ PG_FUNCTION_INFO_V1(oracharoctetlen);
+ PG_FUNCTION_INFO_V1(oravarcharlen);
+ PG_FUNCTION_INFO_V1(oravarcharoctetlen);
+-PG_FUNCTION_INFO_V1(rtrim1);
++PG_FUNCTION_INFO_V1(ora_rtrim1);
+ PG_FUNCTION_INFO_V1(rtrim2);
+-PG_FUNCTION_INFO_V1(ltrim1);
++PG_FUNCTION_INFO_V1(ora_ltrim1);
+ PG_FUNCTION_INFO_V1(ltrim2);
+ PG_FUNCTION_INFO_V1(trim1);
+ PG_FUNCTION_INFO_V1(trim2);
+@@ -152,7 +152,7 @@
+ }
+ 
+ Datum
+-rtrim1(PG_FUNCTION_ARGS)
++ora_rtrim1(PG_FUNCTION_ARGS)
+ {
+ 	VarChar	*string = PG_GETARG_VARCHAR_P(0);
+ 	VarChar *ret;
+@@ -193,7 +193,7 @@
+ }
+ 
+ Datum
+-ltrim1(PG_FUNCTION_ARGS)
++ora_ltrim1(PG_FUNCTION_ARGS)
+ {
+ 	VarChar	   *string = PG_GETARG_VARCHAR_P(0);
+ 	VarChar	   *ret;
+--- a/contrib/ivorysql_ora/src/datatype/datatype--1.0.sql
++++ b/contrib/ivorysql_ora/src/datatype/datatype--1.0.sql
+@@ -98,7 +98,7 @@
+ -- Convert between text with orachar 
+ CREATE FUNCTION sys.text(sys.oracharchar)
+ RETURNS text
+-AS 'MODULE_PATHNAME','rtrim'
++AS 'MODULE_PATHNAME','orachar_rtrim'
+ LANGUAGE C
+ PARALLEL SAFE
+ STRICT
+@@ -407,7 +407,7 @@
+ -- Convert 'oracharchar' to 'oravarcharchar' 
+ CREATE FUNCTION sys.orachar_oravarchar(sys.oracharchar)
+ RETURNS sys.oravarcharchar
+-AS 'MODULE_PATHNAME','rtrim'
++AS 'MODULE_PATHNAME','orachar_rtrim'
+ LANGUAGE C
+ STRICT
+ IMMUTABLE;
+@@ -419,7 +419,7 @@
+ -- Convert 'oracharchar' to 'oravarcharbyte' 
+ CREATE FUNCTION sys.orachar_oravarcharbyte(sys.oracharchar)
+ RETURNS sys.oravarcharbyte
+-AS 'MODULE_PATHNAME','rtrim'
++AS 'MODULE_PATHNAME','orachar_rtrim'
+ LANGUAGE C
+ STRICT
+ IMMUTABLE;
+@@ -557,7 +557,7 @@
+ -- Convert between text with oracharbyte
+ CREATE FUNCTION sys.text(sys.oracharbyte)
+ RETURNS text
+-AS 'MODULE_PATHNAME','rtrim'
++AS 'MODULE_PATHNAME','orachar_rtrim'
+ LANGUAGE C
+ PARALLEL SAFE
+ STRICT
+@@ -831,7 +831,7 @@
+ -- Convert 'oracharbyte' to 'oravarcharchar' 
+ CREATE FUNCTION sys.orachar_oravarchar(sys.oracharbyte)
+ RETURNS sys.oravarcharchar
+-AS 'MODULE_PATHNAME','rtrim'
++AS 'MODULE_PATHNAME','orachar_rtrim'
+ LANGUAGE C
+ STRICT
+ IMMUTABLE;
+@@ -843,7 +843,7 @@
+ -- Convert 'oracharbyte' to 'oravarcharbyte' 
+ CREATE FUNCTION sys.orachar_oravarcharbyte(sys.oracharbyte)
+ RETURNS sys.oravarcharbyte
+-AS 'MODULE_PATHNAME','rtrim'
++AS 'MODULE_PATHNAME','orachar_rtrim'
+ LANGUAGE C
+ STRICT
+ IMMUTABLE;
+@@ -2053,7 +2053,7 @@
+ -- Convert 'bpchar' to 'oravarcharchar' 
+ CREATE FUNCTION sys.bpchar_oravarchar(pg_catalog.bpchar)
+ RETURNS sys.oravarcharchar
+-AS 'MODULE_PATHNAME','rtrim'
++AS 'MODULE_PATHNAME','orachar_rtrim'
+ LANGUAGE C
+ PARALLEL SAFE
+ STRICT
+--- a/contrib/ivorysql_ora/src/datatype/oracharchar.c
++++ b/contrib/ivorysql_ora/src/datatype/oracharchar.c
+@@ -60,7 +60,7 @@
+ PG_FUNCTION_INFO_V1(oracharcharge);
+ PG_FUNCTION_INFO_V1(oracharcharlt);
+ PG_FUNCTION_INFO_V1(oracharcharle);
+-PG_FUNCTION_INFO_V1(rtrim);
++PG_FUNCTION_INFO_V1(orachar_rtrim);
+ PG_FUNCTION_INFO_V1(char_orachar);
+ PG_FUNCTION_INFO_V1(orachar_char);
+ PG_FUNCTION_INFO_V1(name_orachar);
+@@ -432,7 +432,7 @@
+ 
+ /* Convert orachar(byte/char) to text */
+ Datum
+-rtrim(PG_FUNCTION_ARGS)
++orachar_rtrim(PG_FUNCTION_ARGS)
+ {
+ 	text	   *string = PG_GETARG_TEXT_PP(0);
+ 	text	   *ret;
+--- a/contrib/ivorysql_ora/src/include/common_datatypes.h
++++ b/contrib/ivorysql_ora/src/include/common_datatypes.h
+@@ -69,8 +69,8 @@
+ extern PGDLLEXPORT Datum oratimestampltz_cmp(PG_FUNCTION_ARGS);
+ 
+ /* dsinterval.c */
+-extern Datum dsinterval_out(PG_FUNCTION_ARGS);
+-extern Datum dsinterval_in(PG_FUNCTION_ARGS);
++extern PGDLLEXPORT Datum dsinterval_out(PG_FUNCTION_ARGS);
++extern PGDLLEXPORT Datum dsinterval_in(PG_FUNCTION_ARGS);
+ extern PGDLLEXPORT Datum dsinterval_mi(PG_FUNCTION_ARGS);
+ extern PGDLLEXPORT Datum dsinterval_eq(PG_FUNCTION_ARGS);
+ extern PGDLLEXPORT Datum dsinterval_lt(PG_FUNCTION_ARGS);
+@@ -80,8 +80,8 @@
+ extern PGDLLEXPORT Datum dsinterval_cmp(PG_FUNCTION_ARGS);
+ 
+ /* yminterval.c */
+-extern Datum yminterval_out(PG_FUNCTION_ARGS);
+-extern Datum yminterval_in(PG_FUNCTION_ARGS);
++extern PGDLLEXPORT Datum yminterval_out(PG_FUNCTION_ARGS);
++extern PGDLLEXPORT Datum yminterval_in(PG_FUNCTION_ARGS);
+ extern PGDLLEXPORT Datum yminterval_mi(PG_FUNCTION_ARGS);
+ extern PGDLLEXPORT Datum yminterval_eq(PG_FUNCTION_ARGS);
+ extern PGDLLEXPORT Datum yminterval_lt(PG_FUNCTION_ARGS);
+--- a/src/backend/oracle_parser/ora_keywords.c
++++ b/src/backend/oracle_parser/ora_keywords.c
+@@ -23,6 +23,16 @@
+ 
+ /* ScanKeywordList lookup data for SQL keywords */
+ 
++
++/*
++ * The generated header declares the keyword list PGDLLIMPORT, for the
++ * benefit of -Wmissing-variable-declarations, and then defines it. This
++ * file is part of the Oracle parser module, not the backend proper, so
++ * under MSVC that declaration would make the definition a redefinition
++ * with a different storage class (C2370); the list is this module's own.
++ */
++#undef PGDLLIMPORT
++#define PGDLLIMPORT
+ #include "ora_kwlist_d.h"
+ 
+ /* Keyword categories for SQL keywords */
+--- a/src/backend/oracle_parser/ora_scan.l
++++ b/src/backend/oracle_parser/ora_scan.l
+@@ -71,9 +71,6 @@
+  * as such, changing their values can induce very unintuitive behavior.
+  * But we shall have to live with it until we can remove these variables.
+  */
+-extern int			backslash_quote;
+-extern bool		escape_string_warning;
+-extern bool		standard_conforming_strings;
+ 
+ /*
+  * Constant data exported from this file.  This array maps from the
+--- a/src/include/port/win32.h
++++ b/src/include/port/win32.h
+@@ -56,7 +56,12 @@
+  * as no symbols are declared with __declspec(dllexport). But we can end up
+  * with some, e.g. plpython's Py_Init.
+  */
+-#ifndef _MSC_VER
++/*
++ * Functions a module exports for the backend to find (the magic block,
++ * _PG_init, the fmgr entry points) need dllexport under MSVC; MinGW
++ * exports every symbol by default.
++ */
++#ifdef _MSC_VER
+ #define PGDLLEXPORT __declspec (dllexport)
+ #else
+ #define PGDLLEXPORT
+--- a/src/interfaces/libpq/meson.build
++++ b/src/interfaces/libpq/meson.build
+@@ -17,15 +17,16 @@
+   'libpq-events.c',
+   'pqexpbuffer.c',
+   'ivy-exec.c',
+-  'ivy_sema.c',
+ )
+ libpq_so_sources = [] # for shared lib, in addition to the above
+ 
+ if host_system == 'windows'
+-  libpq_sources += files('pthread-win32.c', 'win32.c')
++  libpq_sources += files('pthread-win32.c', 'win32.c', 'win32_ivysema.c')
+   libpq_so_sources += rc_lib_gen.process(win32ver_rc, extra_args: [
+     '--NAME', 'libpq',
+     '--FILEDESC', 'PostgreSQL Access Library',])
++else
++  libpq_sources += files('ivy_sema.c')
+ endif
+ 
+ if ssl.found()
