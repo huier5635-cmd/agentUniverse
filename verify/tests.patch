@@ -1,7 +1,7 @@
 diff --git a/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs b/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs
 --- a/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs
 +++ b/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs
-@@ -607,6 +607,54 @@
+@@ -607,6 +607,62 @@
      );
  }
  
@@ -21,8 +21,14 @@ diff --git a/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs b/d
 +    assert!(!output.status.success(), "status must fail: {envelope}");
 +    assert_eq!(envelope["ok"], false);
 +    let reason = envelope["error"]["reason"].as_str().expect("error reason");
-+    assert!(reason.contains("failed to load installed state"), "{reason}");
-+    assert!(reason.contains(&*fixture.user_state_path.to_string_lossy()), "{reason}");
++    assert!(
++        reason.contains("failed to load installed state"),
++        "{reason}"
++    );
++    assert!(
++        reason.contains(&*fixture.user_state_path.to_string_lossy()),
++        "{reason}"
++    );
 +}
 +
 +#[test]
@@ -45,7 +51,9 @@ diff --git a/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs b/d
 +            }),
 +        "missing system state warning: {envelope}"
 +    );
-+    let components = envelope["data"]["components"].as_array().expect("components");
++    let components = envelope["data"]["components"]
++        .as_array()
++        .expect("components");
 +    assert!(
 +        components
 +            .iter()
