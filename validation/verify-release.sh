@@ -69,18 +69,26 @@ count=$(scanned_files "$root/match.log")
 ivory pg_checksums -D "$data" -f "$node" > "$root/default.log"
 [[ "$(scanned_files "$root/default.log")" == "$count" ]]
 
-for selector in 0 "${node}_fsm" "${node}.1"; do
-    ivory pg_checksums -D "$data" --filenode="$selector" > "$root/no-match.log"
-    [[ "$(scanned_files "$root/no-match.log")" == 0 ]]
-    printf 'Selector %s exited successfully with zero files scanned.\n' "$selector"
+ivory pg_checksums -D "$data" --filenode=0 > "$root/no-match.log"
+[[ "$(scanned_files "$root/no-match.log")" == 0 ]]
+printf 'Selector 0 exited successfully with zero files scanned.\n'
+
+expect_error() {
+    local diagnostic=$1
+    shift
+    if ivory pg_checksums -D "$data" "$@" > "$root/argument-error.log" 2>&1; then
+        printf 'Unexpectedly accepted %q\n' "$*" >&2
+        exit 1
+    fi
+    grep -F -- "$diagnostic" "$root/argument-error.log"
+}
+
+for selector in "${node}_fsm" "${node}.1"; do
+    expect_error "invalid value \"$selector\" for option -f/--filenode" "--filenode=$selector"
 done
 
 for mode in --enable --disable; do
-    if ivory pg_checksums -D "$data" "$mode" --filenode="$node" > "$root/mode-error.log" 2>&1; then
-        printf 'Unexpectedly accepted %s with --filenode\n' "$mode" >&2
-        exit 1
-    fi
-    grep -F 'option -f/--filenode can only be used with --check' "$root/mode-error.log"
+    expect_error 'option -f/--filenode can only be used with --check' "$mode" "--filenode=$node"
 done
 
-printf 'Verified default and explicit check mode, %s matching files, three zero-file selections and two rejected modes.\n' "$count"
+printf 'Verified default and explicit check mode, %s matching files, one zero-file selection and four rejected arguments.\n' "$count"
