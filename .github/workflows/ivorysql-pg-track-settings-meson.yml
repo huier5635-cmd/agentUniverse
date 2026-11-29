@@ -88,7 +88,7 @@ jobs:
             foreach ($db in $targets.Keys) {
               & "$bin/psql.exe" @base -p 55437 -d postgres -c "CREATE DATABASE $db;"
               $upgrade = $db.EndsWith('_upgrade')
-              $result = & "$bin/psql.exe" @base -p $targets[$db] -d $db -At -v "dbname=$db" -v "upgrade=$upgrade" -f $testFile
+              $result = & "$bin/psql.exe" @base -p $targets[$db] -d $db -At -v "upgrade=$upgrade" -f $testFile
               $result | Write-Output
               $markers = @('version=2.1.2', 'recorded=1', 'reset=1')
               if ($upgrade) { $markers += 'upgrade-from=2.1.0' }

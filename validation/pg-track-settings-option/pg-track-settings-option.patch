@@ -22,7 +22,7 @@ index 0000000..68c974f
 +/pg_track_settings--*.sql
 diff --git a/contrib/pg_track_settings/README.md b/contrib/pg_track_settings/README.md
 new file mode 100644
-index 0000000..3231812
+index 0000000..7ba8cc3
 --- /dev/null
 +++ b/contrib/pg_track_settings/README.md
 @@ -0,0 +1,30 @@
@@ -50,7 +50,7 @@ index 0000000..3231812
 +with your test database name.
 +
 +```powershell
-+psql -X -v ON_ERROR_STOP=1 -At -d test_db -v dbname=test_db -v upgrade=false -f contrib/pg_track_settings/verify.sql
++psql -X -v ON_ERROR_STOP=1 -At -d test_db -v upgrade=false -f contrib/pg_track_settings/verify.sql
 +```
 +
 +The output should include `version=2.1.2`, `recorded=1`, and `reset=1`.
@@ -88,10 +88,10 @@ index 0000000..0c56c63
 +install_data(pg_track_settings_files, kwargs: contrib_data_args)
 diff --git a/contrib/pg_track_settings/verify.sql b/contrib/pg_track_settings/verify.sql
 new file mode 100644
-index 0000000..b65ae7d
+index 0000000..3cec96a
 --- /dev/null
 +++ b/contrib/pg_track_settings/verify.sql
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,29 @@
 +\if :upgrade
 +CREATE EXTENSION pg_track_settings VERSION '2.1.0';
 +SELECT 'upgrade-from=' || extversion FROM pg_catalog.pg_extension
@@ -101,7 +101,8 @@ index 0000000..b65ae7d
 +\endif
 +
 +SELECT pg_track_settings_snapshot();
-+ALTER DATABASE :"dbname" SET work_mem = '11MB';
++SELECT pg_catalog.format('ALTER DATABASE %I SET work_mem = %L', current_database(), '11MB')
++\gexec
 +SELECT pg_track_settings_snapshot();
 +
 +\if :upgrade
@@ -111,13 +112,14 @@ index 0000000..b65ae7d
 +SELECT 'version=' || extversion FROM pg_catalog.pg_extension
 +  WHERE extname = 'pg_track_settings';
 +SELECT 'recorded=' || count(*) FROM pg_track_db_role_settings_log('work_mem')
-+  WHERE setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = :'dbname')
++  WHERE setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
 +    AND setting_exists AND setting = '11MB';
 +
-+ALTER DATABASE :"dbname" RESET work_mem;
++SELECT pg_catalog.format('ALTER DATABASE %I RESET work_mem', current_database())
++\gexec
 +SELECT pg_track_settings_snapshot();
 +SELECT 'reset=' || count(*) FROM pg_track_db_role_settings_log('work_mem')
-+  WHERE setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = :'dbname')
++  WHERE setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
 +    AND NOT setting_exists;
 diff --git a/meson_options.txt b/meson_options.txt
 index b5c371e..0652c7a 100644
