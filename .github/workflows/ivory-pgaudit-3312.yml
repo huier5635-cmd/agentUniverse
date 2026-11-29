@@ -57,11 +57,17 @@ jobs:
           $log = "$env:RUNNER_TEMP/ivory-pgaudit.log"
           & "$bin/initdb.exe" -D $cluster -U postgres -A trust --encoding=UTF8 --no-locale
           $config = "$cluster/postgresql.conf"
-          $preloaded = & "$bin/postgres.exe" -D $cluster -C shared_preload_libraries
+          $options = '-p 55437 -h 127.0.0.1 -c ivorysql.port=55438 -c ivorysql.listen_addresses=127.0.0.1'
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o $options -w start
+          try {
+            $preloaded = & "$bin/psql.exe" -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55437 -U postgres -d postgres -At -c 'SHOW shared_preload_libraries'
+          } finally {
+            & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
+          }
           $libraries = @($preloaded -split ',' | ForEach-Object Trim | Where-Object { $_ })
           if ('pgaudit' -notin $libraries) { $libraries += 'pgaudit' }
           Add-Content -LiteralPath $config -Value "shared_preload_libraries = '$($libraries -join ',')'"
-          & "$bin/pg_ctl.exe" -D $cluster -l $log -o "-p 55437 -h 127.0.0.1 -c ivorysql.port=55438 -c ivorysql.listen_addresses=127.0.0.1" -w start
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o $options -w start
           try {
             python validation/pgaudit/verify.py $bin $log
           } finally {
