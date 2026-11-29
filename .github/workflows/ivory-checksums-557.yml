@@ -1,0 +1,58 @@
+name: Verify IvorySQL 5.6 pg_checksums file selection
+
+on:
+  push:
+    branches: [ci/ivory-checksums-557-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: verification
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IvorySQL/ivorysql_docs
+          ref: 7c3f4a67e7d3dc92d3046ad54cac4de196aef4f1
+          path: docs
+          persist-credentials: false
+      - name: Render the bilingual filenode guidance
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq asciidoctor
+          patch="$PWD/verification/validation/checksums-557.patch"
+          git -C docs apply --check --whitespace=error "$patch"
+          git -C docs apply "$patch"
+          git -C docs diff --check
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for lang in ("EN", "CN"):
+              page = Path("docs", lang, "modules", "ROOT", "pages", "9.adoc").read_text()
+              text = re.search(r"(?ms)^- `-f \*filenode\*`.*?(?=^- `-N`)", page).group(0)
+              assert all(value in text for value in ("`_fsm`", "`.1`", "`Files scanned: 0`"))
+              Path(lang + ".adoc").write_text("= pg_checksums\n\n" + text)
+          PY
+          for language in EN CN; do
+            asciidoctor -o "$language.html" "$language.adoc"
+            grep -Fq '<code>Files scanned: 0</code>' "$language.html"
+          done
+          echo 'Rendered both pg_checksums option descriptions.'
+      - name: Extract the verified official IvorySQL package
+        run: |
+          package="$RUNNER_TEMP/ivory-5.6.deb"
+          curl --fail --silent --show-error --location --retry 3 -o "$package" \
+            'https://github.com/IvorySQL/IvorySQL/releases/download/IvorySQL_5.6/IvorySQL-5.6-74c405c-20261016.amd64.deb'
+          printf '%s  %s\n' b11dd376545334a35ccfbbf59c31dac762f838d72090a420791ad16a21d73541 "$package" | sha256sum -c -
+          dpkg-deb -x "$package" "$RUNNER_TEMP/ivory"
+          mapfile -t binaries < <(find "$RUNNER_TEMP/ivory" -type f -name pg_checksums)
+          test "${#binaries[@]}" -eq 1
+          echo "IVORY_BIN=$(dirname "${binaries[0]}")" >> "$GITHUB_ENV"
+      - name: Check real filenames with the IvorySQL 5.6 release
+        run: bash verification/validation/verify-release.sh "$IVORY_BIN" "$RUNNER_TEMP/filenode-test"
