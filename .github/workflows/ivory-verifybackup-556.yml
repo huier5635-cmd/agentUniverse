@@ -1,0 +1,73 @@
+name: Verify the IvorySQL 5.6 backup checksum documentation
+
+on:
+  push:
+    branches: [ci/ivory-pg-verify-checksums-556-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: verification
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: IvorySQL/ivorysql_docs
+          ref: 7c3f4a67e7d3dc92d3046ad54cac4de196aef4f1
+          path: docs
+          persist-credentials: false
+      - name: Combine the pending references and render both full pages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq asciidoctor
+          patch="$PWD/verification/validation/verifybackup-checksums-556.patch"
+          git -C docs apply --check --whitespace=error "$patch"
+          pulls=(
+            509:62b78ef6faa8b42679bfe093c84bcf8d9254f75e
+            613:c44e48617dc19fdad2d9afe425713e930da613dc
+            614:27761a933e1100016f34951ed1c888a9694a630c
+            615:17de7299befd972245adca993ff5a0a01174c7ab
+            616:477db2554eb0c87d548c0510d99ffe0dd3c9866e
+          )
+          refs=()
+          for item in "${pulls[@]}"; do
+            pr=${item%%:*}
+            refs+=("refs/pull/$pr/head:refs/remotes/origin/verify-$pr")
+          done
+          git -C docs fetch --depth 3 --no-tags origin "${refs[@]}"
+          git -C docs config user.name 'Codex validation'
+          git -C docs config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for item in "${pulls[@]}"; do
+            pr=${item%%:*}
+            test "$(git -C docs rev-parse "refs/remotes/origin/verify-$pr")" = "${item#*:}"
+            git -C docs merge --no-ff --no-edit "refs/remotes/origin/verify-$pr"
+          done
+          git -C docs apply --check --whitespace=error "$patch"
+          git -C docs apply "$patch"
+          git -C docs diff --check
+          asciidoctor -o EN.html docs/EN/modules/ROOT/pages/9.adoc
+          asciidoctor -o CN.html docs/CN/modules/ROOT/pages/9.adoc
+          grep -F 'the verifier still reads the archives to inspect their members.' EN.html
+          grep -F '对于 tar 格式备份，验证器仍需读取归档来检查其中的文件。' CN.html
+          for locale in EN CN; do
+            grep -Fq -- '--skip-checksums' "$locale.html"
+            grep -Fq -- '--no-parse-wal' "$locale.html"
+          done
+      - name: Extract the verified official IvorySQL package
+        run: |
+          package="$RUNNER_TEMP/ivory-5.6.deb"
+          curl --fail --silent --show-error --location --retry 3 -o "$package" \
+            'https://github.com/IvorySQL/IvorySQL/releases/download/IvorySQL_5.6/IvorySQL-5.6-74c405c-20261016.amd64.deb'
+          printf '%s  %s\n' b11dd376545334a35ccfbbf59c31dac762f838d72090a420791ad16a21d73541 "$package" | sha256sum -c -
+          dpkg-deb -x "$package" "$RUNNER_TEMP/ivory"
+          mapfile -t binaries < <(find "$RUNNER_TEMP/ivory" -type f -name pg_verifybackup)
+          test "${#binaries[@]}" -eq 1
+          echo "IVORY_BIN=$(dirname "${binaries[0]}")" >> "$GITHUB_ENV"
+      - name: Verify manifest behavior with plain and tar backups
+        run: bash verification/validation/verify-release.sh "$IVORY_BIN" "$RUNNER_TEMP/checksum-skip-test"
