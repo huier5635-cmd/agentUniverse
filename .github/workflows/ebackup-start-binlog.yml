@@ -20,11 +20,10 @@ jobs:
           prefix=src/AppPlugins/database/applications/mysql/src
           file="$prefix/service/restore/log_restore.py"
           helper="$prefix/utils/restore_func.py"
-          raw=https://raw.gitcode.com/eBackup/open-eBackup/raw/d44b3c9cb148b62eeeaff03a273f0825c5b0ab35
           test_dir="$GITHUB_WORKSPACE/validation/ebackup-start-binlog"
           mkdir -p "$src/$(dirname "$file")" "$src/$(dirname "$helper")"
-          curl -fsS --retry 3 "$raw/$file" -o "$src/$file"
-          curl -fsS --retry 3 "$raw/$helper" -o "$src/$helper"
+          cp "$test_dir/fixtures/log_restore.py" "$src/$file"
+          cp "$test_dir/fixtures/restore_func.py" "$src/$helper"
           test "$(git hash-object --no-filters "$src/$file")" = "0a1fc40a04be3241f224232eca3dee43d099cee2"
           test "$(git hash-object --no-filters "$src/$helper")" = "ad05fd26ac0631bb2d5a20389a6fe89bbfc45e7b"
           chmod +x "$src/$file"
