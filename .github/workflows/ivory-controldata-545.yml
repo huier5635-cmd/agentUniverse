@@ -65,6 +65,5 @@ jobs:
           test "${#binaries[@]}" -eq 1
           bin="$(dirname "${binaries[0]}")"
           echo "IVORY_BIN=$bin" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$bin/../lib" >> "$GITHUB_ENV"
       - name: Exercise the actual release binary with two IvorySQL clusters
         run: bash verification/validation/verify-release.sh "$IVORY_BIN" "$RUNNER_TEMP/pgdata-test"
