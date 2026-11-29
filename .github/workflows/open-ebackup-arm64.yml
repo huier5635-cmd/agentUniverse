@@ -1,15 +1,15 @@
-name: Verify the open-eBackup MasterServer chart on documented Kubernetes 1.23.6
+name: Verify open-eBackup Traefik routing and MasterServer chart on native ARM64
 
 on:
   push:
-    branches: [ci/open-ebackup-master-k123-20261129]
+    branches: [ci/open-ebackup-arm64-legacy-20261129]
 
 permissions:
   contents: read
 
 jobs:
   legacy:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-22.04-arm
     timeout-minutes: 14
     env:
       PROPOSAL: 6d2b993619dba49d9d904c555db75de00a9bdbc2
@@ -49,27 +49,27 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/oe-legacy-bin"
           kind_release=https://github.com/kubernetes-sigs/kind/releases/download/v0.13.0
-          curl --fail --silent --show-error --location --retry 3 "$kind_release/kind-linux-amd64" -o kind-linux-amd64
-          curl --fail --silent --show-error --location --retry 3 "$kind_release/kind-linux-amd64.sha256sum" -o kind.sha256
+          curl --fail --silent --show-error --location --retry 3 "$kind_release/kind-linux-arm64" -o kind-linux-arm64
+          curl --fail --silent --show-error --location --retry 3 "$kind_release/kind-linux-arm64.sha256sum" -o kind.sha256
           sha256sum --check kind.sha256
-          mv kind-linux-amd64 kind
-          kubectl_release=https://dl.k8s.io/release/v1.23.6/bin/linux/amd64
+          mv kind-linux-arm64 kind
+          kubectl_release=https://dl.k8s.io/release/v1.23.6/bin/linux/arm64
           curl --fail --silent --show-error --location --retry 3 "$kubectl_release/kubectl" -o kubectl
           curl --fail --silent --show-error --location --retry 3 "$kubectl_release/kubectl.sha256" -o kubectl.sha256
           printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check
           for version in 3.11.3 3.13.3; do
-            name="helm-v$version-linux-amd64.tar.gz"
+            name="helm-v$version-linux-arm64.tar.gz"
             url="https://get.helm.sh/$name"
             curl --fail --silent --show-error --location --retry 3 "$url" -o "$name"
             curl --fail --silent --show-error --location --retry 3 "$url.sha256sum" -o "$name.sha256sum"
             sha256sum --check "$name.sha256sum"
-            tar -xzf "$name" linux-amd64/helm
-            mv linux-amd64/helm "helm-$version"
+            tar -xzf "$name" linux-arm64/helm
+            mv linux-arm64/helm "helm-$version"
           done
           mv helm-3.11.3 helm
           mv helm-3.13.3 helm-guide
           chmod +x kind kubectl helm helm-guide
           echo "$RUNNER_TEMP/oe-legacy-bin" >> "$GITHUB_PATH"
-      - name: Verify Chart APIs and server preflight on the guide's cluster
+      - name: Verify native ARM64 routing and original chart preflight
         shell: bash
-        run: bash validation/verify_legacy_chart.sh "$RUNNER_TEMP/oe-master-legacy"
+        run: bash validation/verify_arm64.sh "$RUNNER_TEMP/oe-master-legacy"
