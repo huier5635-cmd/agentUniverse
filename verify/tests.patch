@@ -1,0 +1,58 @@
+diff --git a/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs b/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs
+--- a/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs
++++ b/distribution/anolisa/crates/anolisa-cli/tests/scope_identity.rs
+@@ -607,6 +607,54 @@
+     );
+ }
+ 
++fn block_state_directory(state_path: &Path) {
++    let state_dir = state_path.parent().expect("state directory");
++    std::fs::rename(state_dir, state_dir.with_extension("saved")).expect("move state directory");
++    std::fs::write(state_dir, "state directory blocker").expect("block state directory");
++}
++
++#[test]
++fn status_fails_when_user_state_directory_is_blocked() {
++    let fixture = ScopeFixture::new();
++    block_state_directory(&fixture.user_state_path);
++
++    let output = fixture.run_args(&["status"], false);
++    let envelope = json(&output);
++    assert!(!output.status.success(), "status must fail: {envelope}");
++    assert_eq!(envelope["ok"], false);
++    let reason = envelope["error"]["reason"].as_str().expect("error reason");
++    assert!(reason.contains("failed to load installed state"), "{reason}");
++    assert!(reason.contains(&*fixture.user_state_path.to_string_lossy()), "{reason}");
++}
++
++#[test]
++fn status_warns_when_visible_system_state_directory_is_blocked() {
++    let fixture = ScopeFixture::new();
++    block_state_directory(&fixture.system_state_path);
++
++    let output = fixture.run_args(&["status"], false);
++    let envelope = json(&output);
++    assert!(output.status.success(), "status must succeed: {envelope}");
++    assert_eq!(envelope["ok"], true);
++    let warnings = envelope["data"]["warnings"].as_array().expect("warnings");
++    assert!(
++        warnings
++            .iter()
++            .filter_map(serde_json::Value::as_str)
++            .any(|warning| {
++                warning.contains("failed to load visible system state")
++                    && warning.contains(&*fixture.system_state_path.to_string_lossy())
++            }),
++        "missing system state warning: {envelope}"
++    );
++    let components = envelope["data"]["components"].as_array().expect("components");
++    assert!(
++        components
++            .iter()
++            .any(|component| component["name"] == "cosh")
++    );
++}
++
+ #[test]
+ fn incomplete_system_visibility_never_mutates_the_user_alias_target() {
+     for failure in [

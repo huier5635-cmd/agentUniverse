@@ -1,0 +1,55 @@
+name: ANOLISA installed state read regression
+
+on:
+  push:
+    branches: [ci/anolisa-state-read-10959]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: validation
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: agentic-os-org/ANOLISA
+          ref: 718cd354091292b550dab535447600abc83c2cc8
+          path: source
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.93.1'
+          components: rustfmt, clippy
+
+      - name: Reproduce the missing error and warning on upstream main
+        working-directory: source
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 718cd354091292b550dab535447600abc83c2cc8
+          git apply --check --whitespace=error "$GITHUB_WORKSPACE/validation/verify/tests.patch"
+          git apply "$GITHUB_WORKSPACE/validation/verify/tests.patch"
+          cd distribution/anolisa
+          set +e
+          cargo +1.93.1 test --locked -p anolisa-cli --test scope_identity status_ 2>&1 | tee "$RUNNER_TEMP/baseline.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          test "$result" -eq 101
+          grep -qxF 'test status_fails_when_user_state_directory_is_blocked ... FAILED' "$RUNNER_TEMP/baseline.log"
+          grep -qxF 'test status_warns_when_visible_system_state_directory_is_blocked ... FAILED' "$RUNNER_TEMP/baseline.log"
+
+      - name: Verify the same tests with the candidate
+        working-directory: source
+        run: |
+          git apply --check --whitespace=error "$GITHUB_WORKSPACE/validation/verify/fix.patch"
+          git apply "$GITHUB_WORKSPACE/validation/verify/fix.patch"
+          git diff --check
+          cd distribution/anolisa
+          cargo +1.93.1 fmt --all -- --check
+          cargo +1.93.1 clippy --locked --all-targets -- -D warnings
+          cargo +1.93.1 test --locked
