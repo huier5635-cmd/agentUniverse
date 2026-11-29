@@ -15,7 +15,7 @@ index 5026a23..cbdb31f 100644
 +to ten seconds for the current run's table creation, table removal,
 +INSERT, UPDATE, and SELECT messages.
 diff --git a/contrib/pgaudit/verify.py b/contrib/pgaudit/verify.py
-index 3e339af..8a55102 100644
+index 3e339af..823f46b 100644
 --- a/contrib/pgaudit/verify.py
 +++ b/contrib/pgaudit/verify.py
 @@ -1,7 +1,17 @@
@@ -36,7 +36,7 @@ index 3e339af..8a55102 100644
  
  
  def psql(bin_dir, port, database, statement):
-@@ -36,26 +46,58 @@ def exercise_audit(bin_dir, port, database, table):
+@@ -36,26 +46,60 @@ def exercise_audit(bin_dir, port, database, table):
      psql(bin_dir, port, database, f'''SET pgaudit.log = 'ddl'; DROP TABLE public."{table}";''')
  
  
@@ -51,7 +51,9 @@ index 3e339af..8a55102 100644
 -        raise AssertionError(f'{identity}: missing audit events {sorted(missing)!r}')
 +def audit_rows(log_text):
 +    payload = []
-+    for line in chain(log_text.splitlines(keepends=True), ('',)):
++    for raw_line in chain(log_text.split('\n'), ('',)):
++        # On Windows an SQL CRLF and the text-log terminator can leave two CRs.
++        line = raw_line.rstrip('\r') + '\n'
 +        if payload and line.startswith('\t'):
 +            # PostgreSQL's text logger inserts one tab after every message newline.
 +            payload.append(line[1:])
@@ -81,7 +83,7 @@ index 3e339af..8a55102 100644
 +    while True:
 +        missing = {identity: REQUIRED_EVENTS.copy() for identity in identities}
 +        try:
-+            log_text = log_file.read_text(encoding='utf-8', errors='replace')
++            log_text = log_file.read_bytes().decode('utf-8', errors='replace')
 +        except FileNotFoundError:
 +            log_text = ''
 +        for row in audit_rows(log_text):

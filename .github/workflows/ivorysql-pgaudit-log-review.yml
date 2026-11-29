@@ -101,10 +101,7 @@ jobs:
             & "$bin/psql.exe" @flags -c $statement
             python db/contrib/pgaudit/verify.py $bin $auditLog
             python db/contrib/pgaudit/verify.py $bin $auditLog
-            $logText = Get-Content -LiteralPath $auditLog -Raw
-            if ($logText -notmatch 'AUDIT:[^\r\n]*pgaudit multiline fixture first\r?\n\tpgaudit multiline fixture continuation') {
-              throw 'The collector log did not contain the multiline audit fixture'
-            }
+            python validation/pgaudit-log-review/verify-collector-fixture.py db/contrib/pgaudit/verify.py $auditLog
           } finally {
             & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
           }
