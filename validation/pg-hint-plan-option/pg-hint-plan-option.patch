@@ -1,0 +1,175 @@
+diff --git a/contrib/meson.build b/contrib/meson.build
+index 94663b2..d22cc86 100644
+--- a/contrib/meson.build
++++ b/contrib/meson.build
+@@ -50,6 +50,9 @@ subdir('passwordcheck')
+ subdir('pg_buffercache')
+ subdir('pgcrypto')
+ subdir('pg_freespacemap')
++if get_option('pg_hint_plan')
++  subdir('pg_hint_plan')
++endif
+ subdir('pg_logicalinspect')
+ subdir('pg_overexplain')
+ subdir('pg_plan_advice')
+diff --git a/contrib/pg_hint_plan/.gitignore b/contrib/pg_hint_plan/.gitignore
+new file mode 100644
+index 0000000..d7d4b85
+--- /dev/null
++++ b/contrib/pg_hint_plan/.gitignore
+@@ -0,0 +1,5 @@
++/*.c
++/*.h
++/query_scan.l
++/pg_hint_plan.control
++/pg_hint_plan--*.sql
+diff --git a/contrib/pg_hint_plan/README.md b/contrib/pg_hint_plan/README.md
+new file mode 100644
+index 0000000..bb5bf0b
+--- /dev/null
++++ b/contrib/pg_hint_plan/README.md
+@@ -0,0 +1,24 @@
++# Build pg_hint_plan with IvorySQL
++
++The optional Meson target builds [pg_hint_plan](https://github.com/ossc-db/pg_hint_plan)
++and its Flex query scanner. It is disabled by default. The target installs
++the control and upgrade scripts from the upstream PostgreSQL 19 release.
++
++From the IvorySQL source directory in PowerShell, stage the tested release
++and build with MSVC and Meson. Add the options required for your IvorySQL build.
++
++```powershell
++git clone --branch REL19_1_9_0 --depth 1 https://github.com/ossc-db/pg_hint_plan.git ../pg-hint-plan
++$release = Get-ChildItem -LiteralPath ../pg-hint-plan -File | Where-Object {
++    $_.Extension -in '.c', '.h' -or $_.Name -in 'query_scan.l', 'pg_hint_plan.control' -or $_.Name -like 'pg_hint_plan--*.sql'
++}
++Copy-Item -LiteralPath $release.FullName -Destination contrib/pg_hint_plan
++meson setup build --vsenv -Dpg_hint_plan=true
++meson compile -C build
++meson install -C build
++```
++
++In a fresh test database, use a role that can install and load the extension.
++Run `psql -X -v ON_ERROR_STOP=1 -At -d <database> -f contrib/pg_hint_plan/planner.sql`.
++The baseline should use `hint_target_pkey`, and the `SeqScan` hint should
++change the plan to a sequential scan. The query should return `row-42`.
+diff --git a/contrib/pg_hint_plan/meson.build b/contrib/pg_hint_plan/meson.build
+new file mode 100644
+index 0000000..da1d2e5
+--- /dev/null
++++ b/contrib/pg_hint_plan/meson.build
+@@ -0,0 +1,71 @@
++pg_hint_plan_sql = [
++  'pg_hint_plan.control',
++  'pg_hint_plan--1.3.0.sql',
++  'pg_hint_plan--1.3.0--1.3.1.sql',
++  'pg_hint_plan--1.3.1--1.3.2.sql',
++  'pg_hint_plan--1.3.2--1.3.3.sql',
++  'pg_hint_plan--1.3.3--1.3.4.sql',
++  'pg_hint_plan--1.3.4--1.3.5.sql',
++  'pg_hint_plan--1.3.5--1.3.6.sql',
++  'pg_hint_plan--1.3.6--1.3.7.sql',
++  'pg_hint_plan--1.3.7--1.3.8.sql',
++  'pg_hint_plan--1.3.8--1.3.9.sql',
++  'pg_hint_plan--1.3.9--1.3.10.sql',
++  'pg_hint_plan--1.3.10--1.3.11.sql',
++  'pg_hint_plan--1.3.11--1.4.sql',
++  'pg_hint_plan--1.4--1.4.1.sql',
++  'pg_hint_plan--1.4.1--1.4.2.sql',
++  'pg_hint_plan--1.4.2--1.4.3.sql',
++  'pg_hint_plan--1.4.3--1.4.4.sql',
++  'pg_hint_plan--1.4.4--1.4.5.sql',
++  'pg_hint_plan--1.4.5--1.5.sql',
++  'pg_hint_plan--1.5--1.5.1.sql',
++  'pg_hint_plan--1.5.1--1.5.2.sql',
++  'pg_hint_plan--1.5.2--1.5.3.sql',
++  'pg_hint_plan--1.5.3--1.5.4.sql',
++  'pg_hint_plan--1.5.4--1.6.0.sql',
++  'pg_hint_plan--1.6.0--1.6.1.sql',
++  'pg_hint_plan--1.6.1--1.6.2.sql',
++  'pg_hint_plan--1.6.2--1.6.3.sql',
++  'pg_hint_plan--1.6.3--1.7.0.sql',
++  'pg_hint_plan--1.7.0--1.7.1.sql',
++  'pg_hint_plan--1.7.1--1.7.2.sql',
++  'pg_hint_plan--1.7.2--1.8.0.sql',
++  'pg_hint_plan--1.8.0--1.8.1.sql',
++  'pg_hint_plan--1.8.1--1.9.0.sql',
++]
++
++pg_hint_plan_fs = import('fs')
++foreach pg_hint_plan_input : ['pg_hint_plan.c', 'query_scan.l', 'query_scan.h'] + pg_hint_plan_sql
++  if not pg_hint_plan_fs.is_file(pg_hint_plan_input)
++    error(pg_hint_plan_input + ' is missing. See contrib/pg_hint_plan/README.md for source setup.')
++  endif
++endforeach
++
++pg_hint_plan_sources = files('pg_hint_plan.c')
++
++pg_hint_plan_scan = custom_target('pg_hint_plan_scan',
++  input: 'query_scan.l',
++  output: 'query_scan.c',
++  command: flex_cmd,
++)
++generated_sources += pg_hint_plan_scan
++pg_hint_plan_sources += pg_hint_plan_scan
++
++if host_system == 'windows'
++  pg_hint_plan_sources += rc_lib_gen.process(win32ver_rc, extra_args: [
++    '--NAME', 'pg_hint_plan',
++    '--FILEDESC', 'pg_hint_plan - optimizer hints',])
++endif
++
++pg_hint_plan = shared_module('pg_hint_plan',
++  pg_hint_plan_sources,
++  include_directories: include_directories('.', '../../src/pl/plpgsql/src'),
++  kwargs: contrib_mod_args,
++)
++contrib_targets += pg_hint_plan
++
++install_data(
++  pg_hint_plan_sql,
++  kwargs: contrib_data_args,
++)
+diff --git a/contrib/pg_hint_plan/planner.sql b/contrib/pg_hint_plan/planner.sql
+new file mode 100644
+index 0000000..b427c9c
+--- /dev/null
++++ b/contrib/pg_hint_plan/planner.sql
+@@ -0,0 +1,23 @@
++CREATE EXTENSION pg_hint_plan;
++SELECT 'version=' || extversion
++FROM pg_catalog.pg_extension
++WHERE extname = 'pg_hint_plan';
++
++CREATE TABLE hint_target (id int PRIMARY KEY, body text);
++INSERT INTO hint_target
++SELECT id, 'row-' || id FROM generate_series(1, 10000) AS id;
++ANALYZE hint_target;
++SET enable_seqscan = off;
++SET enable_bitmapscan = off;
++SET enable_indexonlyscan = off;
++
++SELECT 'baseline-plan';
++EXPLAIN (COSTS OFF) SELECT body FROM hint_target WHERE id = 42;
++
++LOAD 'pg_hint_plan';
++SELECT 'hinted-plan';
++/*+ SeqScan(hint_target) */
++EXPLAIN (COSTS OFF) SELECT body FROM hint_target WHERE id = 42;
++
++/*+ SeqScan(hint_target) */
++SELECT 'result=' || body FROM hint_target WHERE id = 42;
+diff --git a/meson_options.txt b/meson_options.txt
+index b5c371e..b476a20 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -101,6 +101,9 @@ option('gssapi', type: 'feature', value: 'auto',
+ option('icu', type: 'feature', value: 'auto',
+   description: 'ICU support')
+ 
++option('pg_hint_plan', type: 'boolean', value: false,
++  description: 'Build pg_hint_plan from locally supplied source')
++
+ option('ldap', type: 'feature', value: 'auto',
+   description: 'LDAP support')
+ 
