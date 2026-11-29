@@ -77,7 +77,7 @@ jobs:
               $out = & "$bin/psql.exe" @flags -p $port -d $db -f $setup
               $out | Write-Output
               foreach ($marker in $markers) { if ($marker -cnotin $out) { throw "$db missing $marker" } }
-              $next = & "$bin/psql.exe" @flags -p $port -d $db -c "LOAD 'pgtt'" -c "SELECT 'second-session=' || count(*) FROM public.gtt_keep"
+              $next = & "$bin/psql.exe" @flags -p $port -d $db -c "LOAD 'pgtt'" -c "SELECT 'second-session=' || count(*) FROM gtt_keep"
               if ('second-session=0' -cnotin $next) { throw "${db}: the new session could see the first session's rows" }
               Write-Output "${db}: pgtt extension, commit modes and session scope verified on port $port."
             }
