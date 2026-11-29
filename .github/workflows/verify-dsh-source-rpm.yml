@@ -96,11 +96,8 @@ jobs:
       - name: Build the three RPMs and verify their contents
         run: |
           rpm_dir="$RUNNER_TEMP/dsh-rpm"
-          image=alibaba-cloud-linux-4-registry.cn-hangzhou.cr.aliyuncs.com/alinux4/alinux4:latest
-          if ! timeout 65 docker pull "$image"; then
-            image=almalinux:9
-            docker pull "$image"
-          fi
+          image=alibaba-cloud-linux-4-registry.cn-hangzhou.cr.aliyuncs.com/alinux4/alinux4@sha256:afd31dc8b2edd5282ce69a628548939b1b3188ddaa6a888efcb7a0f60fd8c0bc
+          docker pull "$image"
           echo "RPM tools image: $image"
           docker run --rm -v "$rpm_dir:/rpmbuild" "$image" bash -euo pipefail -c '
             if grep -q "Alibaba Cloud" /etc/os-release; then
@@ -131,4 +128,5 @@ jobs:
             test ! -e "$installed/pnpm-lock.yaml"
             test ! -e "$installed/node_modules"
             rpm -qp --requires "$plugin" | grep -Fx "nodejs >= 22"
-          '\n
+            echo "Extracted plugin files, package set, and runtime dependency verified."
+          '
