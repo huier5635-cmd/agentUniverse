@@ -36,23 +36,26 @@ def exercise_audit(bin_dir, port, database, table):
     psql(bin_dir, port, database, f'''SET pgaudit.log = 'ddl'; DROP TABLE public."{table}";''')
 
 
-def check_audit_records(log_text, table):
+def check_audit_records(log_text, identity):
     prefix = 'AUDIT: '
     records = csv.reader(line.partition(prefix)[2] for line in log_text.splitlines() if prefix in line)
     events = {(row[3], row[4]) for row in records
-              if len(row) >= 7 and row[0] == 'SESSION' and row[6] == f'public.{table}'}
+              if len(row) >= 7 and row[0] == 'SESSION' and row[5:7] == ['TABLE', identity]}
     missing = {('DDL', 'CREATE TABLE'), ('WRITE', 'INSERT'), ('WRITE', 'UPDATE'),
                ('READ', 'SELECT'), ('DDL', 'DROP TABLE')} - events
     if missing:
-        raise AssertionError(f'{table}: missing audit events {sorted(missing)!r}')
+        raise AssertionError(f'{identity}: missing audit events {sorted(missing)!r}')
 
 
 if __name__ == '__main__':
     bin_dir, log_file = map(Path, sys.argv[1:])
-    targets = [(55437, 'audit_pg', 'pgaudit_probe_pg'), (55438, 'audit_ora', 'pgaudit_probe_ora')]
-    for port, database, table in targets:
+    targets = [
+        (55437, 'audit_pg', 'pgaudit_probe_pg', 'public.pgaudit_probe_pg'),
+        (55438, 'audit_ora', 'pgaudit_probe_ora', 'public."PGAUDIT_PROBE_ORA"'),
+    ]
+    for port, database, table, _identity in targets:
         exercise_audit(bin_dir, port, database, table)
     log_text = log_file.read_text(encoding='utf-8', errors='replace')
-    for port, database, table in targets:
-        check_audit_records(log_text, table)
+    for port, database, _table, identity in targets:
+        check_audit_records(log_text, identity)
         print(f'{database} port {port}: pgAudit 19.0 and all five audit events passed')
