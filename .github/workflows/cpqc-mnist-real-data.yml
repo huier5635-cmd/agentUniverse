@@ -1,0 +1,58 @@
+name: Verify CPQCTorchkit MNIST CLI and checkpoint using real data
+
+on:
+  push:
+    branches: [ci/cpqc-mnist-real-data-20261129]
+
+permissions:
+  contents: read
+
+jobs:
+  mnist:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      CUDA_VISIBLE_DEVICES: ''
+      MPLBACKEND: Agg
+      OMP_NUM_THREADS: '2'
+      BASE_SHA: 393a5f126e3bf3e26ef5c87a0c60ec4d1eb9e51f
+      CLI_SHA: e4a32120ee6ed9109b93c8230f8c178990c40924
+      CHECKPOINT_SHA: 31f82d59df332b839c11beeb6f80fe379f1ee12e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: validation
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: qboson/kaiwu-pytorch-plugin
+          ref: 393a5f126e3bf3e26ef5c87a0c60ec4d1eb9e51f
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Merge the exact PR contents in the temporary checkout
+        working-directory: source
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin refs/pull/1906/head:refs/heads/cli-test refs/pull/485/head:refs/heads/checkpoint-test
+          test "$(git rev-parse cli-test)" = "$CLI_SHA"
+          test "$(git rev-parse checkpoint-test)" = "$CHECKPOINT_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          git show "$BASE_SHA:example/qvae_mnist/trainer/model_tuner.py" > "$RUNNER_TEMP/main_model_tuner.py"
+          git checkout --detach "$CLI_SHA"
+          git diff --binary "$BASE_SHA" "$CHECKPOINT_SHA" | git apply --index --whitespace=error
+          git diff --cached --check
+          printf 'Combined source tree: %s\n' "$(git write-tree)"
+      - name: Install the CPU and MNIST example dependencies
+        working-directory: source
+        run: |
+          python -m pip install torch==2.7.0 torchvision==0.22.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install . -r requirements/requirements_example.txt kaiwu==1.4.4 scikit-learn==1.7.2 numpy==2.2.6 pandas
+          python -m pip check
+      - name: Train, score, save, and reload the CLI model on actual MNIST data
+        working-directory: source
+        run: |
+          python -u "$GITHUB_WORKSPACE/validation/validation/verify_real_mnist.py" \
+            "$PWD" "$RUNNER_TEMP/main_model_tuner.py" "$RUNNER_TEMP/mnist-run"
