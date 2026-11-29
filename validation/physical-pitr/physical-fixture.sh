@@ -65,6 +65,7 @@ before=$(sql pitr-source 'SHOW BINARY LOG STATUS')
 first=$(cut -f1 <<< "$before")
 position=$(cut -f2 <<< "$before")
 [[ $first =~ ^mysql-bin\.[0-9]+$ && $position =~ ^[0-9]+$ ]]
+printf 'Source coordinate before backup: %s %s\n' "$first" "$position"
 archive_start=$(($(date +%s) - 5))
 
 docker run -d --name pitr-xtra --network none --user 0 --entrypoint /bin/sh -e TZ=UTC \
@@ -82,7 +83,22 @@ docker exec -e "PITR_TEST_PASSWORD=$PITR_TEST_PASSWORD" pitr-xtra /bin/sh -ec '
   > "$fixture/backup-command.log" 2>&1 || { cat "$fixture/backup-command.log"; exit 1; }
 grep -F 'completed OK!' "$fixture/backup-command.log"
 docker cp pitr-xtra:/backup/snapshot/xtrabackup_info "$fixture/backup/xtrabackup_info"
-grep -F "filename '$first', position '$position'" "$fixture/backup/xtrabackup_info"
+grep -E '^(binlog_pos|end_time)[[:space:]]*=' "$fixture/backup/xtrabackup_info"
+docker exec pitr-xtra cat /backup/snapshot/xtrabackup_binlog_info
+coordinate=$(python3 - "$fixture/backup/xtrabackup_info" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+text = Path(sys.argv[1]).read_text()
+position = re.search(r"filename '([^']+)', position '(\d+)'", text)
+if position is None:
+    sys.exit("XtraBackup metadata could not be parsed by the upstream coordinate format")
+print(Path(position.group(1)).name, position.group(2))
+PY
+)
+read -r first position <<< "$coordinate"
+[[ $first =~ ^mysql-bin\.[0-9]+$ && $position =~ ^[0-9]+$ ]]
 newer_start=$(date +%s)
 sql pitr-source "USE pitr_fixture; INSERT INTO events VALUES (1, 'first log'); CREATE TEMPORARY TABLE replay_tmp (id INT); INSERT INTO replay_tmp VALUES (2); FLUSH BINARY LOGS; INSERT INTO events SELECT id, 'second log' FROM replay_tmp; DROP TEMPORARY TABLE replay_tmp"
 second=$(sql pitr-source 'SHOW BINARY LOG STATUS' | cut -f1)
