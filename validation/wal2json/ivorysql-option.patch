@@ -1,0 +1,86 @@
+diff --git a/contrib/meson.build b/contrib/meson.build
+index 94663b2..5c118a7 100644
+--- a/contrib/meson.build
++++ b/contrib/meson.build
+@@ -76,5 +76,8 @@ subdir('tsm_system_time')
+ subdir('unaccent')
+ subdir('uuid-ossp')
+ subdir('vacuumlo')
++if get_option('wal2json')
++  subdir('wal2json')
++endif
+ subdir('gb18030_2022')
+ subdir('xml2')
+diff --git a/contrib/wal2json/.gitignore b/contrib/wal2json/.gitignore
+new file mode 100644
+index 0000000..c0680eb
+--- /dev/null
++++ b/contrib/wal2json/.gitignore
+@@ -0,0 +1 @@
++/wal2json.c
+diff --git a/contrib/wal2json/README.md b/contrib/wal2json/README.md
+new file mode 100644
+index 0000000..1a059f7
+--- /dev/null
++++ b/contrib/wal2json/README.md
+@@ -0,0 +1,23 @@
++# Build wal2json with IvorySQL
++
++The optional Meson target builds [wal2json](https://github.com/eulerto/wal2json)
++as a logical decoding output plugin against the same server headers and
++library as the rest of IvorySQL. The default build has no wal2json dependency.
++
++From the IvorySQL source directory, use PowerShell to stage the tested wal2json
++2.7 source and build it with MSVC and Meson. Supply any other options needed by
++your IvorySQL build as usual.
++
++```powershell
++git clone --branch wal2json_2_7 --depth 1 https://github.com/eulerto/wal2json.git ../wal2json-2.7
++Copy-Item -LiteralPath ../wal2json-2.7/wal2json.c -Destination contrib/wal2json/wal2json.c
++meson setup build --vsenv -Dwal2json=true
++meson compile -C build
++meson install -C build
++```
++
++Set `wal_level = logical` and keep at least one replication slot available.
++If the server exposes `output_plugin_libraries`, append `wal2json` to the
++existing list. Apply the server configuration, then use `wal2json` as the
++output plugin when creating a logical replication slot. The pinned version
++and example decoding commands are in the [wal2json 2.7 README](https://github.com/eulerto/wal2json/tree/wal2json_2_7).
+diff --git a/contrib/wal2json/meson.build b/contrib/wal2json/meson.build
+new file mode 100644
+index 0000000..1740264
+--- /dev/null
++++ b/contrib/wal2json/meson.build
+@@ -0,0 +1,17 @@
++wal2json_fs = import('fs')
++if not wal2json_fs.is_file('wal2json.c')
++  error('wal2json.c is missing. See contrib/wal2json/README.md for source setup.')
++endif
++
++wal2json_sources = files('wal2json.c')
++if host_system == 'windows'
++  wal2json_sources += rc_lib_gen.process(win32ver_rc, extra_args: [
++    '--NAME', 'wal2json',
++    '--FILEDESC', 'wal2json - logical decoding output plugin',])
++endif
++
++wal2json = shared_module('wal2json',
++  wal2json_sources,
++  kwargs: contrib_mod_args,
++)
++contrib_targets += wal2json
+diff --git a/meson_options.txt b/meson_options.txt
+index b5c371e..86cf152 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -169,6 +169,9 @@ option('zlib', type: 'feature', value: 'auto',
+ option('zstd', type: 'feature', value: 'auto',
+   description: 'Enable zstd')
+ 
++option('wal2json', type: 'boolean', value: false,
++  description: 'Build the wal2json output plugin from locally supplied source')
++
+ 
+ # Programs
+ 

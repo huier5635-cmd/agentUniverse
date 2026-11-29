@@ -1,4 +1,4 @@
-name: Test IvorySQL wal2json on Windows
+name: Test the IvorySQL wal2json Meson option
 on:
   push:
     branches: [ci/ivorysql-wal2json-windows-3316]
@@ -31,19 +31,23 @@ jobs:
           git -C db config core.longpaths true
           git -C db fetch --depth=1 https://github.com/Muzzammil242/IvorySQL.git 7c1742cde16b699045c94fe053cc8798c1e093cd
           git -C db checkout --detach FETCH_HEAD
-          $plugin = 'db/contrib/wal2json'
-          git init $plugin
-          git -C $plugin fetch --depth=1 https://github.com/eulerto/wal2json.git 1fd8720d0145fba505822727c30cf0c5cc96f66f
-          git -C $plugin checkout --detach FETCH_HEAD
-          if (Test-Path -LiteralPath "$plugin/meson.build") { throw 'Unexpected existing wal2json Meson recipe' }
-          Copy-Item -LiteralPath 'validation/wal2json/meson.build' -Destination "$plugin/meson.build"
-          Add-Content -LiteralPath 'db/contrib/meson.build' -Value "`nsubdir('wal2json')"
+          $patch = "$env:GITHUB_WORKSPACE/validation/wal2json/ivorysql-option.patch"
+          git -C db apply --check $patch
+          git -C db apply $patch
+          git init wal2json-source
+          git -C wal2json-source fetch --depth=1 https://github.com/eulerto/wal2json.git 1fd8720d0145fba505822727c30cf0c5cc96f66f
+          git -C wal2json-source checkout --detach FETCH_HEAD
       - name: Build and install the server and wal2json DLL
         shell: pwsh
         working-directory: db
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           meson setup build --vsenv --auto-features=disabled -Duuid=none -Dssl=none -Dbuildtype=release --prefix "$env:GITHUB_WORKSPACE/pg-install"
+          $targets = (meson introspect --targets build | Out-String) | ConvertFrom-Json
+          if ($targets.name -contains 'wal2json') { throw 'The default build unexpectedly includes wal2json' }
+          Write-Output 'The default build does not require or include wal2json.'
+          Copy-Item -LiteralPath '../wal2json-source/wal2json.c' -Destination 'contrib/wal2json/wal2json.c'
+          meson configure build -Dwal2json=true
           meson compile -C build wal2json
           meson install -C build
           $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
