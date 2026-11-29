@@ -1,0 +1,31 @@
+diff --git a/src/hash_query.c b/src/hash_query.c
+index ab9bc6e..0bdded5 100644
+--- a/src/hash_query.c
++++ b/src/hash_query.c
+@@ -105,6 +105,7 @@ pgsm_startup(void)
+ 		/* First time through ... */
+ 		dsa_area   *dsa;
+ 		char	   *p = (char *) pgsm;
++		int			tranche_id;
+ 
+ 		/* Initialize fields */
+ 		pgsm->pgsm_oom = false;
+@@ -115,13 +116,14 @@ pgsm_startup(void)
+ 		/* the allocation of pgsmSharedState itself */
+ 		p += MAXALIGN(pgsm_shared_state_size());
+ 		pgsm->raw_dsa_area = p;
+-		dsa = dsa_create_in_place(pgsm->raw_dsa_area,
+-								  pgsm_query_area_size(),
+ #if PG_VERSION_NUM >= 190000
+-								  LWLockNewTrancheId("pg_stat_monitor_dsa"), 0);
++		tranche_id = LWLockNewTrancheId("pg_stat_monitor_dsa");
+ #else
+-								  LWLockNewTrancheId(), 0);
++		tranche_id = LWLockNewTrancheId();
+ #endif
++		dsa = dsa_create_in_place(pgsm->raw_dsa_area,
++								  pgsm_query_area_size(),
++								  tranche_id, 0);
+ 		dsa_pin(dsa);
+ 		dsa_set_size_limit(dsa, pgsm_query_area_size());
+ 
