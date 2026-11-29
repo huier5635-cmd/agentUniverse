@@ -21,7 +21,14 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          choco install winflexbison3 -y --no-progress
+          $archive = "$env:RUNNER_TEMP/win_flex_bison-2.5.26.zip"
+          $tools = "$env:RUNNER_TEMP/winflexbison"
+          Invoke-WebRequest -Uri 'https://github.com/lexxmark/winflexbison/releases/download/v2.5.26/win_flex_bison-2.5.26.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine 'd6b348e63ef2a1101298ace92f70db4ce917af9ac85afd4e822bea9aa7f9e18a') { throw 'Unexpected WinFlexBison archive hash' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $tools
+          $flex = Get-ChildItem -LiteralPath $tools -Recurse -File -Filter 'win_flex.exe' | Select-Object -First 1
+          if ($null -eq $flex -or !(Test-Path -LiteralPath (Join-Path $flex.DirectoryName 'win_bison.exe'))) { throw 'WinFlexBison executables not found' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $flex.DirectoryName
           python -m pip install 'meson>=1.3,<2' ninja
       - name: Check out the pinned IvorySQL Windows port and wal2json release
         shell: pwsh
