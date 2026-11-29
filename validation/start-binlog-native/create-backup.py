@@ -33,7 +33,7 @@ def main():
     os.environ["LD_LIBRARY_PATH"] = parent_path
     command = shlex.join([
         "docker", "exec", "-it", "--env", "LD_LIBRARY_PATH", "pitr-xtra", "/bin/sh", "-ec",
-        'printf "Backup LD_LIBRARY_PATH=%s\\n" "$LD_LIBRARY_PATH"; exec xtrabackup "$@"',
+        'xtrabackup "$@"; printf "Backup LD_LIBRARY_PATH=%s\\n" "$LD_LIBRARY_PATH"',
         "backup-fixture", "--backup", "--user=root", "--password",
         "--socket=/var/run/mysqld/mysqld.sock", "--datadir=/var/lib/mysql",
         "--target-dir=/backup/snapshot",
