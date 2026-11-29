@@ -1,0 +1,75 @@
+name: Restore a real open-eBackup MySQL snapshot and its archived logs
+
+on:
+  push:
+    branches: [ci/open-ebackup-physical-pitr-20261129]
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      TZ: UTC
+      MYSQL_IMAGE: mysql:8.4.13@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+      XTRA_IMAGE: percona/percona-xtrabackup:8.4.0-8@sha256:035bb604345d7a492222f28dd8bfc90b88c9ef8480b2c52cbda85f07b385dd48
+      PITR_TEST_PASSWORD: disposable-physical-restore-fixture
+      REVIEW_HEAD: 16a5104cc0c6bc870fe04b89eb0bcf2b3cec01c4
+      ENVIRONMENT_HEAD: 37f02b42de04d2f856b6b0c2c8e4a63f3218d74c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Create a physical snapshot and archive actual rotated logs
+        run: bash validation/physical-pitr/physical-fixture.sh
+      - name: Verify restore with production metadata parsing and file discovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          source="$RUNNER_TEMP/open-eBackup"
+          validation="$GITHUB_WORKSPACE/validation/physical-pitr"
+          base="$GITHUB_WORKSPACE/validation/open-ebackup-pitr-pty/single-session-pty.patch"
+          git init --quiet "$source"
+          git -C "$source" fetch --quiet --depth=1 --no-tags --filter=blob:none https://gitcode.com/yaozichen2025/open-eBackup.git "$REVIEW_HEAD"
+          cd "$source"
+          prefix=src/AppPlugins/database/applications/mysql/src
+          for path in utils/common_func.py utils/restore_func.py service/restore/log_restore.py; do
+            target="$prefix/$path"
+            mkdir -p "$(dirname "$target")"
+            git show "$REVIEW_HEAD:$target" > "$target"
+          done
+          test "$(git hash-object "$prefix/service/restore/log_restore.py")" = ef28a57c6f9523a87365ed26f9b926e01ce7f5e8
+          test "$(git hash-object "$prefix/utils/common_func.py")" = bc111e0ec2f0895ba170444795879b32560d74df
+          python3 -m venv "$RUNNER_TEMP/pitr-venv"
+          python="$RUNNER_TEMP/pitr-venv/bin/python"
+          "$python" -m pip install --disable-pip-version-check pexpect==4.9.0 ptyprocess==0.7.0
+          timeout 75 "$python" "$validation/verify-physical-recovery.py" "$source" pr40
+          printf '%s  %s\n' 81491a82c80540cf528a1473edec0cdbb2b493d33ebcacad7fd30a411a0fbcdb "$base" | sha256sum -c -
+          git apply --check "$base"
+          git apply "$base"
+          git fetch --quiet --depth=1 --no-tags --filter=blob:none https://gitcode.com/huier325/open-eBackup.git "$ENVIRONMENT_HEAD"
+          git show "$ENVIRONMENT_HEAD:$prefix/utils/common_func.py" > "$RUNNER_TEMP/environment-launcher.py"
+          test "$(git hash-object "$RUNNER_TEMP/environment-launcher.py")" = 2fc4face90d0143b6e752c0c1b579ecdf2a1d610
+          "$python" - "$RUNNER_TEMP/environment-launcher.py" "$prefix/utils/common_func.py" <<'PY'
+          from pathlib import Path
+          import sys
+
+          source, output = map(Path, sys.argv[1:])
+          launcher = source.read_text(encoding="utf-8")
+          before = {
+              "xtrabackup_cmd=False):": "xtrabackup_cmd=False, *, arguments=None):",
+              "pexpect.spawn(cmd, timeout=None, env=env)": "pexpect.spawn(cmd, args=arguments or [], timeout=None, env=env)",
+          }
+          for old, new in before.items():
+              assert launcher.count(old) == 1, old
+              launcher = launcher.replace(old, new, 1)
+          output.write_text(launcher, encoding="utf-8")
+          PY
+          timeout 130 "$python" "$validation/verify-physical-recovery.py" "$source" combined
+      - name: Clean up the isolated MySQL fixtures
+        if: always()
+        run: |
+          docker rm -f pitr-source pitr-target pitr-xtra 2>/dev/null || true
+          docker volume rm pitr-source-data pitr-source-socket pitr-backup pitr-target-data 2>/dev/null || true
