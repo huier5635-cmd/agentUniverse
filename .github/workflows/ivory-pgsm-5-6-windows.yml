@@ -57,12 +57,21 @@ jobs:
           }
           Select-String -LiteralPath $baseline -Pattern 'hash_query\.c.*(C2059|C1019)' | Select-Object -First 3
           $patch = "$env:GITHUB_WORKSPACE/validation/validation/candidate.patch"
-          git apply --check --directory=contrib/pg_stat_monitor $patch
+          $source = (Resolve-Path -LiteralPath 'contrib/pg_stat_monitor/src/hash_query.c').Path
+          $scratch = "$env:RUNNER_TEMP/pgsm-patch"
+          $null = New-Item -ItemType Directory "$scratch/src"
+          $temporary = "$scratch/src/hash_query.c"
+          $text = [IO.File]::ReadAllText($source).Replace("`r`n", "`n")
+          [IO.File]::WriteAllText($temporary, $text, [Text.UTF8Encoding]::new($false))
+          $before = git hash-object --no-filters $temporary
+          if ($before -cne 'ab9bc6ec9122d838a569fa096792a4a01be19e95') { throw "Unexpected release source $before" }
+          git -C $scratch -c core.autocrlf=false apply --check $patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git apply --directory=contrib/pg_stat_monitor $patch
+          git -C $scratch -c core.autocrlf=false apply $patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $blob = git hash-object --no-filters 'contrib/pg_stat_monitor/src/hash_query.c'
+          $blob = git hash-object --no-filters $temporary
           if ($blob -cne '0bdded53a9cc12c47e32d965a2680a58e09d408a') { throw "Unexpected patched source $blob" }
+          [IO.File]::Copy($temporary, $source, $true)
           meson compile -C build pg_stat_monitor
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dll = Get-Item -LiteralPath 'build/contrib/pg_stat_monitor/pg_stat_monitor.dll'
