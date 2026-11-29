@@ -1,0 +1,35 @@
+name: Verify MySQL starting binlog preflight
+on:
+  push:
+    branches: [ci/ebackup-start-binlog-20261130]
+permissions:
+  contents: read
+jobs:
+  verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise the original and patched restore entry points
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/open-ebackup"
+          prefix=src/AppPlugins/database/applications/mysql/src
+          file="$prefix/service/restore/log_restore.py"
+          helper="$prefix/utils/restore_func.py"
+          raw=https://raw.gitcode.com/eBackup/open-eBackup/raw/d44b3c9cb148b62eeeaff03a273f0825c5b0ab35
+          test_dir="$GITHUB_WORKSPACE/validation/ebackup-start-binlog"
+          mkdir -p "$src/$(dirname "$file")" "$src/$(dirname "$helper")"
+          curl -fsS --retry 3 "$raw/$file" -o "$src/$file"
+          curl -fsS --retry 3 "$raw/$helper" -o "$src/$helper"
+          test "$(git hash-object --no-filters "$src/$file")" = "0a1fc40a04be3241f224232eca3dee43d099cee2"
+          test "$(git hash-object --no-filters "$src/$helper")" = "ad05fd26ac0631bb2d5a20389a6fe89bbfc45e7b"
+          chmod +x "$src/$file"
+          cp "$src/$file" "$src/baseline.py"
+          git -C "$src" apply --check "$test_dir/require-start-binlog.patch"
+          git -C "$src" apply "$test_dir/require-start-binlog.patch"
+          test "$(git hash-object --no-filters "$src/$file")" = "034a2868df9c2be67acbe06396cf7758a0b7cd75"
+          python3 "$test_dir/verify-start-binlog.py" "$src/baseline.py" "$src/$file" "$src/$helper" "$src"
