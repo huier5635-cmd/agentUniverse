@@ -41,6 +41,29 @@ jobs:
           New-Item -ItemType Directory contrib/pg_stat_monitor | Out-Null
           tar.exe -xzf "$env:RUNNER_TEMP/pgsm.tar.gz" --strip-components=1 -C contrib/pg_stat_monitor
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Stage the exact patch before compiling. Windows checkouts may
+          # convert the workflow's patch file as well as C source to CRLF.
+          $patch = "$env:GITHUB_WORKSPACE/validation/validation/candidate.patch"
+          $source = (Resolve-Path -LiteralPath 'contrib/pg_stat_monitor/src/hash_query.c').Path
+          $scratch = "$env:RUNNER_TEMP/pgsm-patch"
+          $null = New-Item -ItemType Directory "$scratch/src"
+          $temporary = "$scratch/src/hash_query.c"
+          $normalizedPatch = "$scratch/candidate.patch"
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          [IO.File]::WriteAllText($normalizedPatch, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"), $utf8)
+          [IO.File]::WriteAllText($temporary, [IO.File]::ReadAllText($source).Replace("`r`n", "`n"), $utf8)
+          $patchBlob = git hash-object --no-filters $normalizedPatch
+          $stockBlob = git hash-object --no-filters $temporary
+          if ($patchBlob -cne '6425dee666436242897fa08a7298c44b25036d32' -or $stockBlob -cne 'ab9bc6ec9122d838a569fa096792a4a01be19e95') {
+            throw "Unexpected patch $patchBlob or release source $stockBlob"
+          }
+          git -C $scratch -c core.autocrlf=false apply --check $normalizedPatch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $scratch -c core.autocrlf=false apply $normalizedPatch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $after = git hash-object --no-filters $temporary
+          if ($after -cne '0bdded53a9cc12c47e32d965a2680a58e09d408a') { throw "Unexpected patched source $after" }
+          Write-Output "Verified original and patched Percona source blobs"
           Add-Content -LiteralPath 'contrib/meson.build' -Value "`nsubdir('pg_stat_monitor')"
           meson setup build --vsenv --auto-features=disabled -Duuid=none -Dssl=none -Dbuildtype=release --prefix "$env:GITHUB_WORKSPACE/pg-install"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -56,22 +79,8 @@ jobs:
             throw "Unexpected original 2.4.1 compilation result (exit $status)"
           }
           Select-String -LiteralPath $baseline -Pattern 'hash_query\.c.*(C2059|C1019)' | Select-Object -First 3
-          $patch = "$env:GITHUB_WORKSPACE/validation/validation/candidate.patch"
           $source = (Resolve-Path -LiteralPath 'contrib/pg_stat_monitor/src/hash_query.c').Path
-          $scratch = "$env:RUNNER_TEMP/pgsm-patch"
-          $null = New-Item -ItemType Directory "$scratch/src"
-          $temporary = "$scratch/src/hash_query.c"
-          $text = [IO.File]::ReadAllText($source).Replace("`r`n", "`n")
-          [IO.File]::WriteAllText($temporary, $text, [Text.UTF8Encoding]::new($false))
-          $before = git hash-object --no-filters $temporary
-          if ($before -cne 'ab9bc6ec9122d838a569fa096792a4a01be19e95') { throw "Unexpected release source $before" }
-          git -C $scratch -c core.autocrlf=false apply --check $patch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C $scratch -c core.autocrlf=false apply $patch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $blob = git hash-object --no-filters $temporary
-          if ($blob -cne '0bdded53a9cc12c47e32d965a2680a58e09d408a') { throw "Unexpected patched source $blob" }
-          [IO.File]::Copy($temporary, $source, $true)
+          [IO.File]::Copy("$env:RUNNER_TEMP/pgsm-patch/src/hash_query.c", $source, $true)
           meson compile -C build pg_stat_monitor
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dll = Get-Item -LiteralPath 'build/contrib/pg_stat_monitor/pg_stat_monitor.dll'
