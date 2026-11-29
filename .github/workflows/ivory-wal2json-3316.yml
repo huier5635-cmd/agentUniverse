@@ -67,7 +67,7 @@ jobs:
               $plugins = @($allowlist -split ',' | ForEach-Object Trim | Where-Object { $_ })
               if ('wal2json' -notin $plugins) {
                 $plugins += 'wal2json'
-                & "$bin/psql.exe" @flags -c "ALTER SYSTEM SET output_plugin_libraries = '$($plugins -join ',')'"
+                Add-Content -LiteralPath "$cluster/postgresql.conf" -Value "output_plugin_libraries = '$($plugins -join ',')'"
                 & "$bin/pg_ctl.exe" -D $cluster reload
                 for ($attempt = 0; $attempt -lt 15; $attempt++) {
                   $active = & "$bin/psql.exe" @flags -c 'SHOW output_plugin_libraries'
