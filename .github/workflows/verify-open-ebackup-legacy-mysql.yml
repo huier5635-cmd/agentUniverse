@@ -1,0 +1,59 @@
+name: Open-eBackup MySQL 5.7 and 8.0 restore verification
+
+on:
+  push:
+    branches: [ci/open-ebackup-mysql-older-versions-20261129]
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: MySQL ${{ matrix.mysql }} and XtraBackup ${{ matrix.xtra }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mysql: "5.7.44"
+            xtra: "2.4.29"
+            mysql_image: mysql:5.7.44@sha256:dab0a802b44617303694fb17d166501de279c3031ddeb28c56ecf7fcab5ef0da
+            xtra_image: percona/percona-xtrabackup:2.4.29@sha256:11b92a7f7362379fc6b0de92382706153f2ac007ebf0d7ca25bac2c7303fdf10
+          - mysql: "8.0.46"
+            xtra: "8.0.35-36"
+            mysql_image: mysql:8.0.46@sha256:62fb722c78b24245ddff1796a0fcee4a49cc5b87e0aaaf20c92d1da9e0a2497b
+            xtra_image: percona/percona-xtrabackup:8.0.35-36@sha256:2632657137c57a0ed626f2c731880f57a0dec368bcaf369a75f7c5321ac4de04
+    env:
+      MYSQL_IMAGE: ${{ matrix.mysql_image }}
+      XTRA_IMAGE: ${{ matrix.xtra_image }}
+      OE_TEST_PASSWORD: ebackup-temporary-test-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract the exact upstream launchers
+        run: |
+          root="$RUNNER_TEMP/oe-real-clients"
+          mkdir -p "$root"
+          git init --quiet "$root/repo"
+          baseline=96ecbf1228f9e8c8a9baedcc4722ea06f61ea74b
+          candidate=37f02b42de04d2f856b6b0c2c8e4a63f3218d74c
+          file=src/AppPlugins/database/applications/mysql/src/utils/common_func.py
+          git -C "$root/repo" fetch --no-tags --depth=1 --filter=blob:none https://gitcode.com/eBackup/open-eBackup.git "$baseline"
+          test "$(git -C "$root/repo" rev-parse "$baseline:$file")" = bc111e0ec2f0895ba170444795879b32560d74df
+          git -C "$root/repo" show "$baseline:$file" > "$root/baseline.py"
+          git -C "$root/repo" fetch --no-tags --depth=1 --filter=blob:none https://gitcode.com/huier325/open-eBackup.git "$candidate"
+          test "$(git -C "$root/repo" rev-parse "$candidate:$file")" = 2fc4face90d0143b6e752c0c1b579ecdf2a1d610
+          git -C "$root/repo" show "$candidate:$file" > "$root/candidate.py"
+          python3 -m venv "$root/venv"
+          "$root/venv/bin/python" -m pip install pexpect==4.9.0 ptyprocess==0.7.0
+      - name: Compare pexpect launchers and recover an InnoDB backup
+        run: |
+          root="$RUNNER_TEMP/oe-real-clients"
+          bash validation/verify.sh "$root" "$root/venv/bin/python" validation/verify_clients.py
+      - name: Clean up temporary containers and volumes
+        if: always()
+        run: |
+          docker rm -f oe-restored oe-xtra oe-src 2>/dev/null || true
+          docker volume rm oe-src-data oe-src-socket oe-restore-data oe-backup 2>/dev/null || true
