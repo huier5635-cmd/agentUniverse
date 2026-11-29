@@ -1,0 +1,172 @@
+diff --git a/contrib/meson.build b/contrib/meson.build
+index 94663b2..f4e178b 100644
+--- a/contrib/meson.build
++++ b/contrib/meson.build
+@@ -47,6 +47,9 @@ subdir('ora_btree_gist')
+ subdir('ora_btree_gin')
+ subdir('pageinspect')
+ subdir('passwordcheck')
++if get_option('pgaudit')
++  subdir('pgaudit')
++endif
+ subdir('pg_buffercache')
+ subdir('pgcrypto')
+ subdir('pg_freespacemap')
+diff --git a/contrib/pgaudit/.gitignore b/contrib/pgaudit/.gitignore
+new file mode 100644
+index 0000000..87878ad
+--- /dev/null
++++ b/contrib/pgaudit/.gitignore
+@@ -0,0 +1,3 @@
++/pgaudit.c
++/pgaudit.control
++/pgaudit--19.0.sql
+diff --git a/contrib/pgaudit/README.md b/contrib/pgaudit/README.md
+new file mode 100644
+index 0000000..5026a23
+--- /dev/null
++++ b/contrib/pgaudit/README.md
+@@ -0,0 +1,31 @@
++# Build pgAudit with IvorySQL
++
++The optional Meson target builds [pgAudit](https://github.com/pgaudit/pgaudit)
++against IvorySQL's PostgreSQL 19 development sources. The default build has
++no pgAudit dependency.
++
++From the IvorySQL source directory, stage the tested pgAudit 19.0 source and
++build with MSVC and Meson. Supply any other options needed by your IvorySQL
++build as usual.
++
++```powershell
++git clone https://github.com/pgaudit/pgaudit.git ../pgaudit-src
++git -C ../pgaudit-src checkout --detach 62e7f8154835f99e356c58431a681610f75b94b2
++Copy-Item -LiteralPath ../pgaudit-src/pgaudit.c,../pgaudit-src/pgaudit.control,../pgaudit-src/pgaudit--19.0.sql -Destination contrib/pgaudit
++meson setup build --vsenv -Dpgaudit=true
++meson compile -C build
++meson install -C build
++```
++
++Append `pgaudit` to the existing `shared_preload_libraries` list and restart
++the server. Run `CREATE EXTENSION pgaudit` in each database where you plan to
++enable audit classes. See the [pgAudit documentation](https://github.com/pgaudit/pgaudit/blob/62e7f8154835f99e356c58431a681610f75b94b2/README.md)
++for configuring those classes and their logging options.
++
++## Windows smoke test
++
++Run `python contrib/pgaudit/verify.py <install-bin-directory> <server-log>`
++against a disposable cluster with pgAudit preloaded and both listeners bound
++to loopback on ports 55437 (PostgreSQL) and 55438 (Oracle compatibility). The
++script needs a `postgres` role, creates two databases, and checks server log
++records for table creation, table removal, INSERT, UPDATE, and SELECT.
+diff --git a/contrib/pgaudit/meson.build b/contrib/pgaudit/meson.build
+new file mode 100644
+index 0000000..a74b40e
+--- /dev/null
++++ b/contrib/pgaudit/meson.build
+@@ -0,0 +1,25 @@
++pgaudit_version = '19.0'
++pgaudit_sql = 'pgaudit--' + pgaudit_version + '.sql'
++pgaudit_fs = import('fs')
++foreach pgaudit_input : ['pgaudit.c', 'pgaudit.control', pgaudit_sql]
++  if not pgaudit_fs.is_file(pgaudit_input)
++    error(pgaudit_input + ' is missing. See contrib/pgaudit/README.md for source setup.')
++  endif
++endforeach
++
++pgaudit_sources = files('pgaudit.c')
++if host_system == 'windows'
++  pgaudit_sources += rc_lib_gen.process(win32ver_rc, extra_args: [
++    '--NAME', 'pgaudit',
++    '--FILEDESC', 'pgAudit - An audit logging extension for PostgreSQL',])
++endif
++
++pgaudit = shared_module('pgaudit',
++  pgaudit_sources,
++  kwargs: contrib_mod_args + {
++    'c_args': contrib_mod_args.get('c_args', []) + ['-DPGAUDIT_VERSION="' + pgaudit_version + '"'],
++  },
++)
++contrib_targets += pgaudit
++
++install_data('pgaudit.control', pgaudit_sql, kwargs: contrib_data_args)
+diff --git a/contrib/pgaudit/verify.py b/contrib/pgaudit/verify.py
+new file mode 100644
+index 0000000..3e339af
+--- /dev/null
++++ b/contrib/pgaudit/verify.py
+@@ -0,0 +1,61 @@
++import csv
++from pathlib import Path
++import subprocess
++import sys
++
++
++def psql(bin_dir, port, database, statement):
++    result = subprocess.run(
++        [str(bin_dir / 'psql.exe'), '-X', '-v', 'ON_ERROR_STOP=1', '-Atq',
++         '-h', '127.0.0.1', '-p', str(port), '-U', 'postgres', '-d', database,
++         '-c', statement],
++        check=False, capture_output=True, text=True, encoding='utf-8',
++    )
++    if result.returncode:
++        raise RuntimeError(f'psql {database} on port {port}: {result.stderr.strip()}')
++    return result.stdout.splitlines()
++
++
++def exercise_audit(bin_dir, port, database, table):
++    psql(bin_dir, 55437, 'postgres', f'CREATE DATABASE {database}')
++    psql(bin_dir, port, database, 'CREATE EXTENSION pgaudit')
++    version = psql(bin_dir, port, database,
++                   "SELECT extversion FROM pg_extension WHERE extname = 'pgaudit'")
++    if version != ['19.0']:
++        raise AssertionError(f'{database}: unexpected pgAudit version {version!r}')
++    rows = psql(bin_dir, port, database, f'''
++        SET pgaudit.log = 'ddl,write,read';
++        SET pgaudit.log_relation = on;
++        CREATE TABLE public."{table}" (id int PRIMARY KEY, label varchar(16));
++        INSERT INTO public."{table}" VALUES (42, 'before');
++        UPDATE public."{table}" SET label = 'after' WHERE id = 42;
++        SELECT label FROM public."{table}" WHERE id = 42;
++    ''')
++    if rows != ['after']:
++        raise AssertionError(f'{database}: unexpected query result {rows!r}')
++    psql(bin_dir, port, database, f'''SET pgaudit.log = 'ddl'; DROP TABLE public."{table}";''')
++
++
++def check_audit_records(log_text, identity):
++    prefix = 'AUDIT: '
++    records = csv.reader(line.partition(prefix)[2] for line in log_text.splitlines() if prefix in line)
++    events = {(row[3], row[4]) for row in records
++              if len(row) >= 7 and row[0] == 'SESSION' and row[5:7] == ['TABLE', identity]}
++    missing = {('DDL', 'CREATE TABLE'), ('WRITE', 'INSERT'), ('WRITE', 'UPDATE'),
++               ('READ', 'SELECT'), ('DDL', 'DROP TABLE')} - events
++    if missing:
++        raise AssertionError(f'{identity}: missing audit events {sorted(missing)!r}')
++
++
++if __name__ == '__main__':
++    bin_dir, log_file = map(Path, sys.argv[1:])
++    targets = [
++        (55437, 'audit_pg', 'pgaudit_probe_pg', 'public.pgaudit_probe_pg'),
++        (55438, 'audit_ora', 'pgaudit_probe_ora', 'public."PGAUDIT_PROBE_ORA"'),
++    ]
++    for port, database, table, _identity in targets:
++        exercise_audit(bin_dir, port, database, table)
++    log_text = log_file.read_text(encoding='utf-8', errors='replace')
++    for port, database, _table, identity in targets:
++        check_audit_records(log_text, identity)
++        print(f'{database} port {port}: pgAudit 19.0 and all five audit events passed')
+diff --git a/meson_options.txt b/meson_options.txt
+index b5c371e..8228c6e 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -134,6 +134,9 @@ option('nls', type: 'feature', value: 'auto',
+ option('pam', type: 'feature', value: 'auto',
+   description: 'PAM support')
+ 
++option('pgaudit', type: 'boolean', value: false,
++  description: 'Build the pgAudit extension from locally supplied source')
++
+ option('plperl', type: 'feature', value: 'auto',
+   description: 'Build Perl modules (PL/Perl)')
+ 

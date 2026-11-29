@@ -1,0 +1,118 @@
+name: Test pgAudit text logs on IvorySQL Windows
+on:
+  push:
+    branches: [ci/ivorysql-pgaudit-log-review-3561]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and install the pinned server and pgAudit sources
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = "$env:RUNNER_TEMP/win_flex_bison-2.5.26.zip"
+          $tools = "$env:RUNNER_TEMP/winflexbison"
+          Invoke-WebRequest -Uri 'https://github.com/lexxmark/winflexbison/releases/download/v2.5.26/win_flex_bison-2.5.26.zip' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine 'd6b348e63ef2a1101298ace92f70db4ce917af9ac85afd4e822bea9aa7f9e18a') { throw 'Unexpected WinFlexBison archive hash' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $tools
+          $flex = Get-ChildItem -LiteralPath $tools -Recurse -File -Filter 'win_flex.exe' | Select-Object -First 1
+          if ($null -eq $flex -or !(Test-Path -LiteralPath (Join-Path $flex.DirectoryName 'win_bison.exe'))) { throw 'WinFlexBison executables not found' }
+          $env:Path = "$($flex.DirectoryName);$env:Path"
+          python -m pip install 'meson==1.12.1' 'ninja==1.13.2'
+          git -c core.longpaths=true init db
+          git -C db config core.longpaths true
+          git -C db fetch --no-tags --depth=1 https://github.com/Muzzammil242/IvorySQL.git 7c1742cde16b699045c94fe053cc8798c1e093cd
+          git -C db checkout --detach FETCH_HEAD
+          $patches = "$env:GITHUB_WORKSPACE/validation/pgaudit-log-review"
+          git -C db apply --check "$patches/ivorysql-pgaudit-submission.patch"
+          git -C db apply "$patches/ivorysql-pgaudit-submission.patch"
+          git -C db apply --check "$patches/audit-verifier-review.patch"
+          git -C db apply "$patches/audit-verifier-review.patch"
+          git init pgaudit-source
+          git -C pgaudit-source fetch --no-tags --depth=1 https://github.com/pgaudit/pgaudit.git 62e7f8154835f99e356c58431a681610f75b94b2
+          git -C pgaudit-source checkout --detach FETCH_HEAD
+          Push-Location db
+          try {
+            meson setup build --vsenv --auto-features=disabled -Duuid=none -Dssl=none -Dbuildtype=release --prefix "$env:GITHUB_WORKSPACE/pg-install"
+            $targets = (meson introspect --targets build | Out-String) | ConvertFrom-Json
+            if ($targets.name -contains 'pgaudit') { throw 'The default build unexpectedly includes pgAudit' }
+            Write-Output 'The default build does not require or include pgAudit.'
+            Copy-Item -LiteralPath '../pgaudit-source/pgaudit.c','../pgaudit-source/pgaudit.control','../pgaudit-source/pgaudit--19.0.sql' -Destination 'contrib/pgaudit'
+            meson setup --reconfigure build -Dpgaudit=true
+            meson compile -C build pgaudit
+            meson install -C build
+          } finally {
+            Pop-Location
+          }
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $library = Join-Path (& "$bin/pg_config.exe" --pkglibdir) 'pgaudit.dll'
+          $shared = Join-Path (& "$bin/pg_config.exe" --sharedir) 'extension'
+          Get-Item -LiteralPath $library,"$shared/pgaudit.control","$shared/pgaudit--19.0.sql" | Select-Object Name,Length
+      - name: Verify the live text log in two consecutive runs
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $env:Path = "$bin;$env:Path"
+          $env:PGCLIENTENCODING = 'UTF8'
+          $cluster = "$env:RUNNER_TEMP/ivory-pgaudit"
+          $log = "$env:RUNNER_TEMP/ivory-pgaudit.log"
+          & "$bin/initdb.exe" -D $cluster -U postgres -A trust --encoding=UTF8 --no-locale
+          $config = "$cluster/postgresql.conf"
+          $options = '-p 55437 -h 127.0.0.1 -c ivorysql.port=55438 -c ivorysql.listen_addresses=127.0.0.1'
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o $options -w start
+          try {
+            $preloaded = & "$bin/psql.exe" -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55437 -U postgres -d postgres -At -c 'SHOW shared_preload_libraries'
+          } finally {
+            & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
+          }
+          $libraries = @($preloaded -split ',' | ForEach-Object Trim | Where-Object { $_ })
+          if ('pgaudit' -notin $libraries) { $libraries += 'pgaudit' }
+          Add-Content -LiteralPath $config -Value @(
+            "shared_preload_libraries = '$($libraries -join ',')'",
+            'logging_collector = on',
+            "log_destination = 'stderr'",
+            "log_directory = 'log'",
+            "log_filename = 'audit-collector.log'",
+            'log_rotation_age = 0',
+            'log_rotation_size = 0'
+          )
+          $auditLog = "$cluster/log/audit-collector.log"
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o $options -w start
+          try {
+            $flags = @('-X', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '55437', '-U', 'postgres', '-d', 'postgres')
+            & "$bin/psql.exe" @flags -c 'CREATE EXTENSION pgaudit'
+            $statement = @'
+          SET pgaudit.log = 'read';
+          SELECT 'pgaudit multiline fixture first
+          pgaudit multiline fixture continuation';
+          '@
+            & "$bin/psql.exe" @flags -c $statement
+            python db/contrib/pgaudit/verify.py $bin $auditLog
+            python db/contrib/pgaudit/verify.py $bin $auditLog
+            $logText = Get-Content -LiteralPath $auditLog -Raw
+            if ($logText -notmatch 'AUDIT:[^\r\n]*pgaudit multiline fixture first\r?\n\tpgaudit multiline fixture continuation') {
+              throw 'The collector log did not contain the multiline audit fixture'
+            }
+          } finally {
+            & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
+          }
+      - name: Print database log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP/ivory-pgaudit.log"
+          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 100 }
+          $auditLog = "$env:RUNNER_TEMP/ivory-pgaudit/log/audit-collector.log"
+          if (Test-Path -LiteralPath $auditLog) { Get-Content -LiteralPath $auditLog -Tail 100 }
