@@ -1,0 +1,75 @@
+name: Test IvorySQL pgAudit on Windows
+on:
+  push:
+    branches: [ci/ivorysql-pgaudit-windows-3312]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and install the pinned server and pgAudit sources
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install winflexbison3 -y --no-progress
+          python -m pip install 'meson>=1.3,<2' ninja
+          git -c core.longpaths=true init db
+          git -C db config core.longpaths true
+          git -C db fetch --no-tags --depth=1 https://github.com/Muzzammil242/IvorySQL.git 7c1742cde16b699045c94fe053cc8798c1e093cd
+          git -C db checkout --detach FETCH_HEAD
+          $extension = 'db/contrib/pgaudit'
+          git init $extension
+          git -C $extension fetch --no-tags --depth=1 https://github.com/pgaudit/pgaudit.git 62e7f8154835f99e356c58431a681610f75b94b2
+          git -C $extension checkout --detach FETCH_HEAD
+          if (Test-Path -LiteralPath "$extension/meson.build") { throw 'Unexpected existing pgAudit Meson recipe' }
+          Copy-Item -LiteralPath 'validation/pgaudit/meson.build' -Destination "$extension/meson.build"
+          Add-Content -LiteralPath 'db/contrib/meson.build' -Value "`nsubdir('pgaudit')"
+          Push-Location db
+          try {
+            meson setup build --vsenv --auto-features=disabled -Duuid=none -Dssl=none -Dbuildtype=release --prefix "$env:GITHUB_WORKSPACE/pg-install"
+            meson compile -C build pgaudit
+            meson install -C build
+          } finally {
+            Pop-Location
+          }
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $library = Join-Path (& "$bin/pg_config.exe" --pkglibdir) 'pgaudit.dll'
+          $shared = Join-Path (& "$bin/pg_config.exe" --sharedir) 'extension'
+          Get-Item -LiteralPath $library,"$shared/pgaudit.control","$shared/pgaudit--19.0.sql" | Select-Object Name,Length
+      - name: Verify audit records on both listeners
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = "$env:GITHUB_WORKSPACE/pg-install/bin"
+          $env:Path = "$bin;$env:Path"
+          $env:PGCLIENTENCODING = 'UTF8'
+          $cluster = "$env:RUNNER_TEMP/ivory-pgaudit"
+          $log = "$env:RUNNER_TEMP/ivory-pgaudit.log"
+          & "$bin/initdb.exe" -D $cluster -U postgres -A trust --encoding=UTF8 --no-locale
+          $config = "$cluster/postgresql.conf"
+          $preloaded = & "$bin/postgres.exe" -D $cluster -C shared_preload_libraries
+          $libraries = @($preloaded -split ',' | ForEach-Object Trim | Where-Object { $_ })
+          if ('pgaudit' -notin $libraries) { $libraries += 'pgaudit' }
+          Add-Content -LiteralPath $config -Value "shared_preload_libraries = '$($libraries -join ',')'"
+          & "$bin/pg_ctl.exe" -D $cluster -l $log -o "-p 55437 -h 127.0.0.1 -c ivorysql.port=55438 -c ivorysql.listen_addresses=127.0.0.1" -w start
+          try {
+            python validation/pgaudit/verify.py $bin $log
+          } finally {
+            & "$bin/pg_ctl.exe" -D $cluster -m fast -w stop
+          }
+      - name: Print database log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP/ivory-pgaudit.log"
+          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 100 }
