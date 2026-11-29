@@ -1,0 +1,73 @@
+name: Verify AgentSight frozen DSH build on current main
+
+on:
+  push:
+    branches: [ci/dsh-rpm-current-main-20261130]
+
+permissions:
+  contents: read
+
+env:
+  MAIN: 5b5624610ba1fe00451a4143e152e8a3d5da7b8b
+  PR_HEAD: 4d88144aa779036b936ff55dcf4cee0a2b948a4a
+  LOCK_HASH: 176df20351542935ea3374e1beaec2b8a86bc59fe6d8575f0b3d08fc4d20a3e3
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: agentic-os-org/ANOLISA
+          ref: 5b5624610ba1fe00451a4143e152e8a3d5da7b8b
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/package-source
+            src/agentsight
+
+      - name: Combine current main with the verified PR files
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MAIN"
+          gate=src/agentsight/scripts/benchmark/tests/test_delivery.py
+          plugin=src/agentsight/dsh-plugin
+          makefile=src/agentsight/packaging/build.mk
+          test "$(git rev-parse "HEAD:$plugin/README.md")" = 7d4233528a2253bdf78be8851683071c60a3e118
+          test "$(git rev-parse "HEAD:$makefile")" = 3f855b02a9e12bf8a369c9bff6f462ece2658b2d
+          test "$(git rev-parse "HEAD:$gate")" = f28b647bb3214af27d43b359ed9a8d8a2dc1b246
+          test ! -e "$plugin/pnpm-lock.yaml"
+          git fetch --quiet --depth=1 --no-tags https://github.com/huier5635-cmd/ANOLISA.git "$PR_HEAD"
+          test "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD"
+          for path in "$plugin/README.md" "$plugin/pnpm-lock.yaml" "$makefile" "$gate"; do
+            git show "$PR_HEAD:$path" > "$path"
+            git add "$path"
+          done
+          git diff --cached --check
+          git -c user.name="CI validation" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Apply verified DSH inputs to current main for testing"
+          test "$(git rev-parse HEAD^)" = "$MAIN"
+
+      - name: Make a source archive using the current upstream action
+        uses: ./.github/actions/package-source
+        with:
+          component: agentsight
+          version: '0.17.1'
+          upload-artifact: 'false'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.2'
+      - name: Compile DSH from an empty install and check the delivery rules
+        run: |
+          set -euo pipefail
+          tar -xzf /tmp/archives/agentsight-0.17.1.tar.gz -C "$RUNNER_TEMP"
+          source="$RUNNER_TEMP/agentsight-0.17.1"
+          printf '%s  %s\n' "$LOCK_HASH" "$source/dsh-plugin/pnpm-lock.yaml" | sha256sum -c -
+          test ! -e "$source/dsh-plugin/node_modules"
+          make -C "$source" build-dsh-plugin NPM_REGISTRY=https://registry.npmjs.org NPM_REPLACE_REGISTRY_HOST=never
+          npm --prefix "$source/dsh-plugin" test
+          test -s "$source/dsh-plugin/lib/index.js"
+          test ! -e "$source/dsh-plugin/package-lock.json"
+          printf '%s  %s\n' "$LOCK_HASH" "$source/dsh-plugin/pnpm-lock.yaml" | sha256sum -c -
+          python3 src/agentsight/scripts/benchmark/tests/test_delivery.py -q
