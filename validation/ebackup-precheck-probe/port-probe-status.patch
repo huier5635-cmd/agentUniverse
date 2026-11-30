@@ -1,0 +1,35 @@
+diff --git a/deploy/precheck.sh b/deploy/precheck.sh
+index fa9bc57..28e0b61 100644
+--- a/deploy/precheck.sh
++++ b/deploy/precheck.sh
+@@ -330,13 +330,21 @@ chk_pkg_missing() {
+ chk_ports() {
+     local busy=() listening="" p
+     if have ss; then
+-        listening="$(ss -H -ltn 2>/dev/null | awk '{print $4}' || true)"
++        local ss_ok=1
++        listening="$(ss -H -ltn 2>/dev/null | awk '{print $4}')" || ss_ok=0
+     elif have netstat; then
+-        listening="$(netstat -ltn 2>/dev/null | awk '{print $4}' || true)"
++        local ss_ok=0
+     else
+         record ports SKIP "缺少 ss/netstat，无法检测端口占用（待检: ${PORTS[*]}）" ""
+         return 0
+     fi
++    # Only a successful probe can distinguish free ports from missing output.
++    if [ "$ss_ok" -eq 0 ] &&
++       ! { have netstat && listening="$(netstat -ltn 2>/dev/null | awk '{print $4}')"; }; then
++        record ports FAIL "查询 TCP 监听列表失败，无法确认端口占用（待检: ${PORTS[*]}）" \
++            "直接运行 ss -H -ltn 或 netstat -ltn 查看错误，修复后重新预检"
++        return 0
++    fi
+     for p in "${PORTS[@]}"; do
+         case "$listening" in
+             *":${p}") busy+=("$p") ;;
+@@ -637,4 +645,4 @@ main() {
+     exit 0
+ }
+ 
+-main "$@"
+\ No newline at end of file
++main "$@"

@@ -1,0 +1,43 @@
+name: Verify open-eBackup TCP precheck probe failures
+
+on:
+  push:
+    branches: [ci/ebackup-precheck-probe-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  precheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the official script, the fix, and the neighboring PR
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=d44b3c9cb148b62eeeaff03a273f0825c5b0ab35
+          peer=40b11f045d0d302b64c1f5bf9f125769f3f7279d
+          path=deploy/precheck.sh
+          root="$RUNNER_TEMP/precheck"
+          fixtures="$GITHUB_WORKSPACE/validation/ebackup-precheck-probe"
+          mkdir -p "$root/$(dirname "$path")"
+          git init -q "$root"
+          git -C "$root" fetch --depth=1 --no-tags --filter=blob:none https://gitcode.com/eBackup/open-eBackup.git "$base"
+          git -C "$root" fetch --depth=1 --no-tags --filter=blob:none https://gitcode.com/cook_for_you/open-eBackup.git "$peer"
+          test "$(git -C "$root" rev-parse "$base:$path")" = fa9bc574b0e9aacfce4879c82c708c685f079c84
+          git -C "$root" show "$base:$path" > "$root/baseline.sh"
+          git -C "$root" show "$peer:$path" > "$root/peer.sh"
+          cp "$root/baseline.sh" "$root/$path"
+          git -C "$root" apply --check "$fixtures/port-probe-status.patch"
+          git -C "$root" apply "$fixtures/port-probe-status.patch"
+          git merge-file -p "$root/$path" "$root/baseline.sh" "$root/peer.sh" > "$root/combined.sh"
+          bash -n "$root/$path"
+          bash -n "$root/combined.sh"
+      - name: Exercise the production JSON command with controlled tool statuses
+        run: |
+          root="$RUNNER_TEMP/precheck"
+          python3 validation/ebackup-precheck-probe/verify.py "$root/baseline.sh" "$root/deploy/precheck.sh" "$root/combined.sh"
