@@ -1,0 +1,43 @@
+name: Verify the open-eBackup public packaging shell entry points
+
+on:
+  push:
+    branches: [ci/ebackup-packaging-bash-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  packaging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch exact production entry points from develop
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=d44b3c9cb148b62eeeaff03a273f0825c5b0ab35
+          file=build/package_open_source_final.sh
+          module=src/DPAProduct/CI/script/Package_100P.sh
+          git init -q upstream
+          git -C upstream fetch --no-tags --depth=1 --filter=blob:none \
+            https://gitcode.com/eBackup/open-eBackup.git "$base"
+          test "$(git -C upstream rev-parse "$base:$file")" = 4b8a06e0255aeba72a0c763f566d0d867927d2c5
+          test "$(git -C upstream rev-parse "$base:$module")" = a66d83283976e79e982fb067c173b85e4014309a
+          for path in "$file" "$module" src/DPAProduct/build/docker_helm_build.sh src/DPAProduct/build/package_open_final.sh; do
+            mkdir -p "baseline/$(dirname "$path")"
+            git -C upstream show "$base:$path" > "baseline/$path"
+          done
+          cp -R baseline candidate
+      - name: Verify the full public call chain under a dash default shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixtures="$GITHUB_WORKSPACE/validation/ebackup-packaging-bash"
+          git -C candidate init -q
+          git -C candidate apply --check "$fixtures/public-packaging-bash.patch"
+          git -C candidate apply "$fixtures/public-packaging-bash.patch"
+          bash "$fixtures/verify.sh" "$GITHUB_WORKSPACE/baseline" "$GITHUB_WORKSPACE/candidate"

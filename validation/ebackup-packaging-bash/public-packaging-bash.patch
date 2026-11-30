@@ -1,0 +1,63 @@
+diff --git a/build/package_open_source_final.sh b/build/package_open_source_final.sh
+index 4b8a06e..bbee274 100644
+--- a/build/package_open_source_final.sh
++++ b/build/package_open_source_final.sh
+@@ -1,4 +1,4 @@
+-#!/usr/bin
++#!/bin/bash
+ ########################################
+ #  This file is part of the open-eBackup project.
+ # Copyright (c) 2024 Huawei Technologies Co.,Ltd.
+@@ -32,13 +32,13 @@ export OPENSOURCE_BUILD="Y"
+ # 镜像模块编译
+ 
+ cd ${code_path}/src
+-sh Infrastructure_OM/infrastructure/script/build_opensource.sh mspkg || exit 1
++bash Infrastructure_OM/infrastructure/script/build_opensource.sh mspkg || exit 1
+ 
+ cd ${code_path}/src
+-sh ProtectManager/CI/script/build_opensource.sh ${binary_path}/ "$@" || exit 1
++bash ProtectManager/CI/script/build_opensource.sh ${binary_path}/ "$@" || exit 1
+ 
+ cd ${code_path}/src
+-sh DataMoveEngine/build/build_opensource.sh ${binary_path}/ || exit 1
++bash DataMoveEngine/build/build_opensource.sh ${binary_path}/ || exit 1
+ 
+ 
+ # build final pkg
+@@ -50,7 +50,7 @@ export BUILD_MODULE=system_pm
+ export BUILD_PKG_TYPE=OpenSource
+ 
+ # 镜像制作
+-sh DPAProduct/CI/script/Package_100P.sh || exit 1
++bash DPAProduct/CI/script/Package_100P.sh || exit 1
+ 
+ # DME 大包
+ # open-eBackup_1.x.0_MediaServer.tgz
+@@ -58,5 +58,5 @@ export BUILD_MODULE=system_dme
+ export BUILD_PKG_TYPE=OpenSource
+ 
+ # 镜像制作
+-sh DPAProduct/CI/script/Package_100P.sh || exit 1
++bash DPAProduct/CI/script/Package_100P.sh || exit 1
+ 
+diff --git a/src/DPAProduct/CI/script/Package_100P.sh b/src/DPAProduct/CI/script/Package_100P.sh
+index a66d832..5e8c727 100644
+--- a/src/DPAProduct/CI/script/Package_100P.sh
++++ b/src/DPAProduct/CI/script/Package_100P.sh
+@@ -101,13 +101,13 @@ function main()
+         export PKG_NAME="ProtectAgent"
+     fi
+     cd ${BASE_PATH}/build
+-    sh docker_helm_build.sh OpenSource
++    bash docker_helm_build.sh OpenSource
+     if [ $? -ne 0 ];then
+       echo "docker compile failed."
+       exit 1
+     fi
+ 
+-    sh package_open_final.sh
++    bash package_open_final.sh
+     if [ $? -ne 0 ];then
+       echo "package failed."
+       exit 1
