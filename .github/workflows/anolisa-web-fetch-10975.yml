@@ -1,0 +1,43 @@
+name: ANOLISA web_fetch User-Agent validation
+on:
+  push:
+    branches: [ci/anolisa-web-fetch-10975]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the upstream baseline and verify the patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/anolisa"
+          git -C "$RUNNER_TEMP/anolisa" remote add origin https://github.com/agentic-os-org/ANOLISA.git
+          git -C "$RUNNER_TEMP/anolisa" fetch --depth=1 origin b346145b9b6d6c783db755079ea06bf40d8f75cb
+          git -C "$RUNNER_TEMP/anolisa" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/anolisa" apply --check "$GITHUB_WORKSPACE/validation/anolisa-web-fetch-10975/proposed.patch"
+          git -C "$RUNNER_TEMP/anolisa" apply "$GITHUB_WORKSPACE/validation/anolisa-web-fetch-10975/proposed.patch"
+      - name: Reproduce the missing header and run the fixed web-fetch suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/anolisa/src/cosh-ng"
+          file=crates/cosh-core/src/tool/web_fetch.rs
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustfmt --edition 2024 --check "$file"
+          cp "$file" "$RUNNER_TEMP/web_fetch.fixed.rs"
+          sed -i '/const FETCH_USER_AGENT:/d; /[.]user_agent(FETCH_USER_AGENT)/d' "$file"
+          if cargo test --locked -p cosh-core --lib tool::web_fetch::tests::fetches_http_content -- --exact > "$RUNNER_TEMP/baseline.log" 2>&1; then
+            cat "$RUNNER_TEMP/baseline.log"
+            echo 'Expected the request without User-Agent to fail the regression test.'
+            exit 1
+          fi
+          tail -n 45 "$RUNNER_TEMP/baseline.log"
+          grep -F 'web_fetch must send the cosh User-Agent' "$RUNNER_TEMP/baseline.log"
+          cp "$RUNNER_TEMP/web_fetch.fixed.rs" "$file"
+          cargo test --locked -p cosh-core --lib tool::web_fetch::tests::
