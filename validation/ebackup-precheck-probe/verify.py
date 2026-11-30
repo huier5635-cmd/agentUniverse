@@ -14,9 +14,9 @@ PORT = "45081"
 SS_LISTENER = f"LISTEN 0 128 0.0.0.0:{PORT} 0.0.0.0:*"
 NETSTAT_LISTENER = f"tcp 0 0 0.0.0.0:{PORT} 0.0.0.0:* LISTEN"
 TOOLS = (
-    "awk", "basename", "bash", "cat", "curl", "date", "df", "find", "findmnt",
+    "awk", "basename", "bash", "cat", "curl", "cut", "date", "df", "find", "findmnt",
     "getconf", "getent", "grep", "gzip", "head", "hostname", "id", "nproc", "sed",
-    "sysctl", "systemctl", "tar", "uname",
+    "sysctl", "systemctl", "tar", "tr", "uname",
 )
 
 
@@ -44,7 +44,10 @@ def check(script, ss, netstat, expected, expected_calls, detail=None):
             env={**os.environ, "PATH": str(path), "PROBE_TRACE": str(trace)},
             capture_output=True, text=True, check=False, timeout=25,
         )
-        items = json.loads(result.stdout)["items"]
+        try:
+            items = json.loads(result.stdout)["items"]
+        except json.JSONDecodeError as error:
+            raise AssertionError((script, result.returncode, result.stdout, result.stderr)) from error
         [port] = [item for item in items if item["id"] == "ports"]
         assert port["status"] == expected, (script, port, expected, result.stderr)
         assert trace.read_text().splitlines() == expected_calls, (script, trace.read_text())
