@@ -1,0 +1,45 @@
+name: Verify open-eBackup build stage arguments
+
+on:
+  push:
+    branches: [ci/ebackup-build-stage-list-20261130]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the exact upstream file and combine with PR 1035
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=d44b3c9cb148b62eeeaff03a273f0825c5b0ab35
+          peer=602ad21bfa7c86eae28742bdff5748ec721a7b0c
+          path=deploy/oe-build.sh
+          root="$RUNNER_TEMP/ebackup-stage-list"
+          fixtures="$GITHUB_WORKSPACE/validation/ebackup-build-stage-list"
+          mkdir -p "$root/$(dirname "$path")"
+          git init -q "$root"
+          git -C "$root" fetch --depth=1 --no-tags --filter=blob:none https://gitcode.com/eBackup/open-eBackup.git "$base"
+          test "$(git -C "$root" rev-parse "$base:$path")" = e85bb55e2570000b6f5f49d22ce86b0d61555ca6
+          git -C "$root" show "$base:$path" > "$root/baseline.sh"
+          git -C "$root" fetch --depth=1 --no-tags --filter=blob:none https://gitcode.com/cook_for_you/open-eBackup.git "$peer"
+          git -C "$root" show "$peer:$path" > "$root/peer.sh"
+          cp "$root/baseline.sh" "$root/$path"
+          git -C "$root" apply --check "$fixtures/stage-list.patch"
+          git -C "$root" apply "$fixtures/stage-list.patch"
+          test "$(git hash-object "$root/$path")" = 00ea780bf44145f14d2f4efd655de0ec4cc4fc4a
+          git merge-file -p "$root/$path" "$root/baseline.sh" "$root/peer.sh" > "$root/combined.sh"
+          bash -n "$root/$path"
+          bash -n "$root/combined.sh"
+      - name: Run the actual script against an isolated build tree
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/ebackup-stage-list"
+          bash validation/ebackup-build-stage-list/verify.sh "$root/baseline.sh" "$root/deploy/oe-build.sh" "$root/combined.sh"

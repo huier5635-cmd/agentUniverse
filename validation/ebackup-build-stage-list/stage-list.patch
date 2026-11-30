@@ -1,0 +1,27 @@
+diff --git a/deploy/oe-build.sh b/deploy/oe-build.sh
+index e85bb55..00ea780 100644
+--- a/deploy/oe-build.sh
++++ b/deploy/oe-build.sh
+@@ -356,7 +356,14 @@ main() {
+     if [ -z "$STAGES_ASKED" ]; then
+         stages=("${ALL_STAGES[@]}")
+     else
+-        for s in $(printf '%s' "$STAGES_ASKED" | tr ',' ' '); do
++        local requested=()
++        # Read the entire list, including embedded newlines, without expanding file names.
++        IFS=$' \t\n' read -r -d '' -a requested <<< "${STAGES_ASKED//,/ }" || :
++        if [ "${#requested[@]}" -eq 0 ]; then
++            log_err "--stage 至少需要指定一个阶段（用 --list 查看）"
++            exit 2
++        fi
++        for s in "${requested[@]}"; do
+             case " ${ALL_STAGES[*]} " in
+                 *" $s "*) ;;
+                 *) log_err "未知阶段: $s（用 --list 查看）"; exit 2 ;;
+@@ -407,4 +414,4 @@ main() {
+     exit 0
+ }
+ 
+-main "$@"
+\ No newline at end of file
++main "$@"
